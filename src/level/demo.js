@@ -12,12 +12,14 @@ export function buildDemo(world) {
     pieces: [boxPoints(800, 2, 800, 0, -1, 0)],
     cuboid: [400, 1, 400, 0, -1, 0],
     sliceable: false,
+    backdrop: true,
     flags: FLAG.NO_DEPTH | FLAG.DOTS,
   });
 
   // --- indent puzzle: a walled yard whose only door is blocked by a crate ----
-  // You can't shove the crate by walking into it. Back away until it is one
-  // line of text tall, put the caret left of it, and indent the line.
+  // You can't shove the crate by walking into it, and it can't be cut. Back
+  // away until it fits on one line of text, put the caret left of it, and
+  // indent the line.
   const T = 0.5, HGT = 2.6;
   world.addConvex({
     name: 'yard wall',
@@ -31,7 +33,8 @@ export function buildDemo(world) {
       boxPoints(T, HGT, 12, 5, HGT / 2, -18),
     ],
   });
-  world.addConvex({ name: 'crate', type: 'dynamic', pieces: [boxPoints(0.7, 0.7, 0.7)], position: [0, 0.36, -12.72], density: 0.6 });
+  // The crate is iron: it can't be cut or slid apart, only moved as a whole.
+  world.addConvex({ name: 'iron crate', type: 'dynamic', sliceable: false, pieces: [boxPoints(0.7, 0.7, 0.7)], position: [0, 0.36, -12.72], density: 0.6 });
   pickup(world, 'o', [3, 1.1, -20]); // tucked out of sight of the doorway
 
   // --- glyph spell: a water glyph to pick up and a basin to fill -------------
@@ -73,7 +76,7 @@ export function buildDemo(world) {
 
   // loose crates to cut up / push around
   for (const [x, y] of [[5.6, 0.36], [6.4, 0.36], [6.0, 1.08]]) {
-    world.addConvex({ name: 'crate', type: 'dynamic', pieces: [boxPoints(0.7, 0.7, 0.7)], position: [x, y, -6], density: 0.6 });
+    world.addConvex({ name: 'wooden crate', type: 'dynamic', pieces: [boxPoints(0.7, 0.7, 0.7)], position: [x, y, -6], density: 0.6 });
   }
 
   // --- scenery, mostly so that moving around reads as movement ---------------

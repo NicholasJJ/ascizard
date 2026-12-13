@@ -67,6 +67,7 @@ class Game {
     if (mode === 'edit') {
       if (document.pointerLockElement) document.exitPointerLock();
     } else {
+      this.spells.commit(); // the view is about to move; the world has to catch up first
       this.editor.anchor = null;
       this.lockPointer();
     }
@@ -155,6 +156,10 @@ class Game {
     this.world.sync();
     this.player.updateCamera();
     this.view.render();
+    // Edits still in their coyote time are drawn as plain text over the view;
+    // once it runs out the world is changed and re-rendered to match.
+    if (this.spells.update(dt)) this.view.render();
+    this.spells.overlay(this.screen);
     this.drawHud();
     this.editor.overlay(this.screen, this.time);
     this.screen.draw();

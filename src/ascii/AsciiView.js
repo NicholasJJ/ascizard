@@ -23,7 +23,7 @@ const DOT_SPACING = 2; // metres between ground dots
 const DOT_RANGE = 34;
 
 const CH = {
-  SPACE: 32, PIPE: 124, DASH: 45, UNDER: 95, SLASH: 47, BACK: 92, PLUS: 43, DOT: 46, TICK: 39, COMMA: 44,
+  SPACE: 32, PIPE: 124, DASH: 45, UNDER: 95, SLASH: 47, BACK: 92, PLUS: 43, DOT: 46, TICK: 39, COMMA: 44, EQUALS: 61, LBRACKET: 91, RBRACKET: 93,
 };
 
 export class AsciiView {
@@ -88,6 +88,16 @@ export class AsciiView {
     return Math.abs(da - db) > 0.3 + 0.1 * Math.min(da, db);
   }
 
+  /**
+   * Of two neighbouring sub-pixels, does the first one own the outline between
+   * them? The nearer surface does; when they are about the same distance (a
+   * thing standing on the ground) the first (upper / left) one does.
+   */
+  _owns(o, o2) {
+    const a = this.buf[o + 3] || Infinity, b = this.buf[o2 + 3] || Infinity;
+    return a <= b * 1.25;
+  }
+
   _analyze() {
     const { cols, rows, ssx, ssy, W, H, buf, owner } = this;
     const { chars, fg } = this.screen;
@@ -100,6 +110,7 @@ export class AsciiView {
       for (let cx = 0; cx < cols; cx++) {
         let nIds = 0;
         let n = 0, nV = 0, nH = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+        let vx = 0, vxx = 0, vy = 0, hy = 0, hyy = 0; // separate sums for the vertical and the horizontal outline bits
         for (let j = 0; j < ssy; j++) {
           const py = cy * ssy + j;
           const rowO = (H - 1 - py) * W; // buffer rows run bottom-up
@@ -110,15 +121,25 @@ export class AsciiView {
             let k = 0;
             for (; k < nIds; k++) if (ids[k] === id) { cnt[k]++; break; }
             if (k === nIds) { ids[nIds] = id; cnt[nIds++] = 1; }
-            // outline between this sub-pixel and the one to its right
-            if (px + 1 < W && this._edge(o, o + 4)) {
+            // Outlines between this sub-pixel and its neighbours. An outline
+            // that falls exactly on a cell boundary belongs to the cell of the
+            // nearer surface, so a thing's outline is always drawn in its own
+            // cells (and cells you have emptied stay empty).
+            if (px + 1 < W && this._edge(o, o + 4) && (i < ssx - 1 || this._owns(o, o + 4))) {
               const x = i + 1, y = j + 0.5;
-              n++; nV++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+              n++; nV++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; vx += x; vxx += x * x; vy += y;
             }
-            // ...and the one below it
-            if (py + 1 < H && this._edge(o, o - W4)) {
+            if (i === 0 && px > 0 && this._edge(o - 4, o) && !this._owns(o - 4, o)) {
+              const y = j + 0.5;
+              n++; nV++; sy += y; syy += y * y; vy += y;
+            }
+            if (py + 1 < H && this._edge(o, o - W4) && (j < ssy - 1 || this._owns(o, o - W4))) {
               const x = i + 0.5, y = j + 1;
-              n++; nH++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+              n++; nH++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; hy += y; hyy += y * y;
+            }
+            if (j === 0 && py > 0 && this._edge(o + W4, o) && !this._owns(o + W4, o)) {
+              const x = i + 0.5;
+              n++; nH++; sx += x; sxx += x * x;
             }
           }
         }
@@ -142,7 +163,7 @@ export class AsciiView {
 
         if (!ch) {
           if (n >= MIN_EDGE_POINTS) {
-            ch = lineChar(n, nV, nH, sx, sy, sxx, syy, sxy, ssy);
+            ch = lineChar(n, nV, nH, sx, sy, sxx, syy, sxy, vx, vxx, vy, hy, hyy, ssx, ssy);
           } else {
             ch = fill[own] || CH.SPACE;
             col = color[own];
@@ -301,7 +322,24 @@ function span(counts) {
 }
 
 /** Pick an outline character from the outline points found inside one cell. */
-function lineChar(n, nV, nH, sx, sy, sxx, syy, sxy, ssy) {
+function lineChar(n, nV, nH, sx, sy, sxx, syy, sxy, vx, vxx, vy, hy, hyy, ssx, ssy) {
+  if (nH === 0) return CH.PIPE;
+  const hMean = hy / nH;
+  const hVar = hyy / nH - hMean * hMean;
+  // horizontal outlines at two well separated heights: a thing about a line tall
+  const twoRails = nH >= 4 && hVar > (ssy * 0.25) ** 2;
+  if (nV === 0) return twoRails ? CH.EQUALS : hMean > ssy * 0.6 ? CH.UNDER : CH.DASH;
+
+  const vMean = vx / nV;
+  if (vxx / nV - vMean * vMean < 0.6) {
+    // the vertical bits line up: this is a box edge, not a diagonal's staircase
+    if (twoRails && nV >= 3) return vMean < ssx / 2 ? CH.LBRACKET : CH.RBRACKET;
+    if (hVar < 1.2 && nV >= 2 && nH >= 2) {
+      const dy = hMean - vy / nV; // is the horizontal bit above or below the vertical one?
+      return dy < -1 ? CH.DOT : dy > 1 ? CH.TICK : CH.PLUS;
+    }
+  }
+
   const mx = sx / n, my = sy / n;
   const a = sxx / n - mx * mx, b = sxy / n - mx * my, c = syy / n - my * my;
   const half = (a + c) / 2;

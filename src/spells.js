@@ -1,6 +1,6 @@
 // Spells: edits to the text on screen that are turned into edits to the world.
 import * as THREE from 'three';
-import { carve } from './world/carve.js';
+import { carve, slideRegion } from './world/carve.js';
 import { GROUP, groups, QUERY_SOLID } from './world/World.js';
 import { icoPoints } from './world/shapes.js';
 import { COLOR } from './config.js';
@@ -17,6 +17,11 @@ const MAX_WATER = 700;
  */
 const TOPPLE_ACCEL = 4;
 const TOPPLE_TIME = 1.2;
+/**
+ * "Coyote time": how long an edit stays plain text on the screen before the
+ * world catches up with it (seconds since the last edit).
+ */
+export const COYOTE_TIME = 0.5;
 
 /**
  * Glyph spells: a character the player has collected. Typing it into a cell
@@ -26,6 +31,7 @@ const TOPPLE_TIME = 1.2;
 export const GLYPHS = {
   '#': {
     name: 'water',
+    color: COLOR.WATER,
     filter: QUERY_WET,
     radius: (cellW) => clamp(cellW * 0.48, 0.07, 0.6),
     conjure(game, at) {
@@ -34,7 +40,7 @@ export const GLYPHS = {
       const drop = game.world.addBall({
         name: 'water',
         radius: r,
-        visualScale: 1.6,
+        visualScale: 1.25,
         glyph: '#',
         color: COLOR.WATER,
         position: at.origin.clone().addScaledVector(at.dir, d),
@@ -66,26 +72,129 @@ export const GLYPHS = {
 export class Spells {
   constructor(game) {
     this.game = game;
+    this.pending = []; // edits made to the text that the world hasn't caught up with yet
+    this.timer = 0;
+  }
+
+  // ---- making edits: these only touch the text -----------------------------
+
+  _queue(op) {
+    this.pending.push(op);
+    this.timer = COYOTE_TIME;
+  }
+
+  /** Erase: blank a rectangle of cells. */
+  erase(rect, sweep = 1) {
+    this._queue({ type: 'erase', c0: rect.c0, r0: rect.r0, c1: rect.c1, r1: rect.r1, sweep });
   }
 
   /**
-   * Erase: delete the text in a rectangle of cells. Every sliceable entity
-   * visible in those cells loses the part of itself that lies inside the
-   * rectangle's view frustum (all the way through - you are deleting the
-   * thing, not painting on it).
+   * Indent (dir = 1): insert a blank at column `col` of lines r0..r1, pushing
+   * the rest of each line right. Dedent (dir = -1): delete the character left
+   * of `col` and pull the rest of each line left.
    */
-  erase({ c0, r0, c1, r1 }, sweep = 1) {
+  indent({ r0, r1 }, col, dir) {
+    this._queue({ type: 'indent', r0, r1, col, dir });
+  }
+
+  /** Write a collected glyph into each of the given cells. Returns false if unknown. */
+  write(glyph, cells) {
+    const { game } = this;
+    const def = GLYPHS[glyph];
+    if (!def || !game.glyphs.has(glyph)) {
+      game.say(def ? `You have not found the glyph ${glyph} yet.` : `${glyph} is just a letter. Nothing happens.`);
+      return false;
+    }
+    this._queue({ type: 'write', glyph, cells });
+    return true;
+  }
+
+  /**
+   * Apply the pending edits to the screen as pure text edits, on top of the
+   * freshly rendered view. Until they are committed this is all an edit is.
+   */
+  overlay(screen) {
+    const { chars, fg, cols } = screen;
+    for (const op of this.pending) {
+      if (op.type === 'erase') {
+        for (let r = op.r0; r <= op.r1; r++) chars.fill(32, r * cols + op.c0, r * cols + op.c1 + 1);
+      } else if (op.type === 'indent') {
+        for (let r = op.r0; r <= op.r1; r++) {
+          const b = r * cols;
+          if (op.dir > 0) {
+            chars.copyWithin(b + op.col + 1, b + op.col, b + cols - 1);
+            fg.copyWithin(b + op.col + 1, b + op.col, b + cols - 1);
+            chars[b + op.col] = 32;
+          } else if (op.col > 0) {
+            chars.copyWithin(b + op.col - 1, b + op.col, b + cols);
+            fg.copyWithin(b + op.col - 1, b + op.col, b + cols);
+            chars[b + cols - 1] = 32;
+          }
+        }
+      } else {
+        const code = op.glyph.charCodeAt(0);
+        const color = GLYPHS[op.glyph].color ?? COLOR.INK;
+        for (const { c, r } of op.cells) {
+          chars[r * cols + c] = code;
+          fg[r * cols + c] = color;
+        }
+      }
+    }
+  }
+
+  /** Called once per frame, after the view has been rendered. Returns true if the world changed. */
+  update(dt) {
+    if (!this.pending.length) return false;
+    this.timer -= dt;
+    if (this.timer > 0) return false;
+    this.commit();
+    return true;
+  }
+
+  // ---- the world catching up ------------------------------------------------
+
+  /** Turn every pending text edit into its effect on the world, in order. */
+  commit() {
+    if (!this.pending.length) return;
+    const ops = coalesce(this.pending);
+    this.pending = [];
+    const { game } = this;
+    const tally = { cut: 0, broke: 0, gone: 0, moved: 0, loose: 0, held: 0 };
+    let stale = false; // has the world changed since the id buffer was rendered?
+    for (const op of ops) {
+      if (stale && op.type !== 'write') {
+        game.view.render();
+        stale = false;
+      }
+      if (op.type === 'erase') stale = this._erase(op, tally) || stale;
+      else if (op.type === 'indent') stale = this._indent(op, tally) || stale;
+      else stale = this._write(op) || stale;
+    }
+    if (tally.broke) game.say('The text is gone. Something above it is no longer held up.');
+    else if (tally.loose) game.say('The line slides out from under what it was holding.');
+    else if (tally.cut || tally.gone) game.say('The text is gone, and so is what it described.');
+    else if (tally.moved) game.say('The line shifts, and the world shifts with it.');
+    else if (tally.held) game.say('That text is written too deep to change.');
+    else if (ops.some((op) => op.type !== 'write')) game.say('Nothing was written there. The page settles.');
+  }
+
+  /**
+   * Every sliceable entity visible in the erased cells loses the part of
+   * itself inside the rectangle's view frustum (all the way through - you are
+   * deleting the thing, not painting on it).
+   */
+  _erase({ c0, r0, c1, r1, sweep }, tally) {
     const { view, world } = this.game;
     const side = new THREE.Vector3(sweep, 0, 0).transformDirection(this.game.camera.matrixWorld);
     side.y = 0;
     side.normalize();
-    let cut = 0, broke = 0, held = 0, gone = 0;
+    let changed = false;
     for (const id of view.idsInRect(c0, r0, c1, r1)) {
       const ent = world.get(id);
-      if (!ent) continue;
-      if (ent.kind === 'ball') { world.remove(ent); gone++; continue; }
+      if (!ent || ent.backdrop) continue;
+      if (ent.kind === 'ball') { world.remove(ent); tally.gone++; changed = true; continue; }
       if (ent.kind !== 'convex') continue;
-      if (!ent.sliceable) { held++; continue; }
+      if (!ent.sliceable) { tally.held++; continue; }
       // If the entity doesn't visibly continue past an edge of the selection,
       // widen the cut by a cell on that side so no invisible sliver survives.
       const l = view.presentIn(id, c0 - 1, r0, c0 - 1, r1) ? 0 : 1;
@@ -95,50 +204,55 @@ export class Spells {
       const planes = view.frustumPlanes(c0 - l, r0 - t, c1 + 1 + r, r1 + 1 + b);
       const wasStanding = ent.type === 'fixed';
       const res = carve(world, ent, planes);
-      if (res.changed) { cut++; broke += res.chunks.length; }
+      if (!res.changed) continue;
+      changed = true;
+      tally.cut++;
+      tally.broke += res.chunks.length;
       if (wasStanding) for (const chunk of res.chunks) world.lean(chunk, side, TOPPLE_ACCEL, TOPPLE_TIME);
     }
-    if (broke) this.game.say('The text is gone. Something above it is no longer held up.');
-    else if (cut || gone) this.game.say('The text is gone, and so is what it described.');
-    else if (held) this.game.say('That text is written too deep to erase.');
-    else this.game.say('There is nothing there to erase.');
-    return { cut, broke, held, gone };
+    return changed;
   }
 
   /**
-   * Indent / dedent: shift lines r0..r1 right (dir = 1) or left (dir = -1) by
-   * one column, starting at column `col`. Only things that are exactly one
-   * text line tall on screen can ride along; anything taller pins itself.
+   * Everything on lines r0..r1 at or right of `col` moves one column.
+   *  - something that sits wholly on those lines moves as a whole
+   *  - something taller has just that slab of itself cut loose and slid over
+   *    (if it can be cut at all; otherwise it stays put)
    */
-  indent({ r0, r1 }, col, dir) {
+  _indent({ r0, r1, col, dir }, tally) {
     const { view, world, camera } = this.game;
-    const right = new THREE.Vector3(1, 0, 0).transformDirection(camera.matrixWorld);
-    right.y = 0;
-    right.normalize();
-    let moved = 0, held = 0;
-    for (const [id, e] of view.extents()) {
-      const ent = world.get(id);
-      if (!ent || !ent.pushable || !ent.body) continue;
-      if (e.r1 < r0 || e.r0 > r1 || e.c1 < col) continue;
-      if (e.lines > 1 || e.c0 < col) { held++; continue; }
-      const depth = view.depthOf(ent.body.translation());
-      world.shove(ent, right.clone().multiplyScalar(view.cellWidthAt(depth) * dir));
-      moved++;
+    let changed = false;
+    if (dir < 0) {
+      if (col <= 0) return false;
+      // the character left of the caret is deleted before the line closes up
+      changed = this._erase({ c0: col - 1, r0, c1: col - 1, r1, sweep: -1 }, tally);
+      if (changed) view.render();
     }
-    if (moved) this.game.say(`The line shifts ${dir > 0 ? 'right' : 'left'}, and ${moved === 1 ? 'something slides' : `${moved} things slide`} with it.`);
-    else if (held) this.game.say('Something there is taller than one line of text. It will not shift.');
-    else this.game.say('Nothing on that line can move.');
-    return { moved, held };
+    const right = new THREE.Vector3(dir, 0, 0).transformDirection(camera.matrixWorld);
+    const deltaAt = (p) => right.clone().multiplyScalar(view.cellWidthAt(view.depthOf(p)));
+    const ext = view.extents();
+    const [bottom, top, left] = view.frustumPlanes(col, r0, view.cols, r1 + 1);
+    for (const id of view.idsInRect(col, r0, view.cols - 1, r1)) {
+      const ent = world.get(id);
+      const e = ext.get(id);
+      if (!ent || !e || ent.backdrop || !ent.body) continue;
+      const whole = e.r0 >= r0 && e.r1 <= r1 && e.c0 >= col;
+      if (whole && (ent.pushable || (ent.type === 'fixed' && ent.sliceable))) {
+        if (world.slide(ent, deltaAt(ent.body.translation())) > 0.05) { tally.moved++; changed = true; }
+        else tally.held++;
+      } else if (ent.kind === 'convex' && ent.sliceable) {
+        const res = slideRegion(world, ent, [bottom, top, left], deltaAt);
+        if (res.changed) { tally.moved++; tally.loose += res.chunks.length; changed = true; }
+      } else if (ent.kind === 'convex') {
+        tally.held++;
+      }
+    }
+    return changed;
   }
 
-  /** Write a glyph into each of the given cells. Returns false if unknown. */
-  write(glyph, cells) {
+  _write({ glyph, cells }) {
     const { game } = this;
     const def = GLYPHS[glyph];
-    if (!def || !game.glyphs.has(glyph)) {
-      game.say(def ? `You have not found the glyph ${glyph} yet.` : `${glyph} is just a letter. Nothing happens.`);
-      return false;
-    }
     const R = game.world.R;
     const fwd = new THREE.Vector3(0, 0, -1).transformDirection(game.camera.matrixWorld);
     const c0 = cells[0].c, r0 = cells[0].r;
@@ -157,4 +271,28 @@ export class Spells {
     }
     return true;
   }
+}
+
+/**
+ * Merge runs of erases that together form one rectangle (e.g. backspacing
+ * along a line) so the world gets one clean cut instead of many small ones.
+ */
+function coalesce(ops) {
+  const out = [];
+  for (const op of ops) {
+    const last = out[out.length - 1];
+    if (op.type === 'erase' && last && last.type === 'erase') {
+      const sameRows = op.r0 === last.r0 && op.r1 === last.r1 && op.c0 <= last.c1 + 1 && op.c1 >= last.c0 - 1;
+      const sameCols = op.c0 === last.c0 && op.c1 === last.c1 && op.r0 <= last.r1 + 1 && op.r1 >= last.r0 - 1;
+      if (sameRows || sameCols) {
+        last.c0 = Math.min(last.c0, op.c0);
+        last.c1 = Math.max(last.c1, op.c1);
+        last.r0 = Math.min(last.r0, op.r0);
+        last.r1 = Math.max(last.r1, op.r1);
+        continue;
+      }
+    }
+    out.push({ ...op });
+  }
+  return out;
 }

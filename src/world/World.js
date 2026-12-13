@@ -17,8 +17,6 @@ export const groups = (member, filter) => ((member << 16) | filter) >>> 0;
 /** Query filter that sees solid world geometry only (no player, water, projectiles). */
 export const QUERY_SOLID = groups(GROUP.PLAYER, GROUP.WORLD);
 
-const PUSH_SPEED = 2.5;
-
 const VERT = /* glsl */ `
   varying vec3 vNormal;
   varying float vDepth;
@@ -82,7 +80,6 @@ export class World {
       vertexShader: VERT,
       fragmentShader: FRAG,
     });
-    ent.push = new THREE.Vector3();
     ent.pieces = ent.pieces ?? [];
     this.scene.add(ent.group);
     this.entities.set(id, ent);
@@ -120,6 +117,7 @@ export class World {
       // Very large hulls make shape-casts unreliable; big static slabs (the
       // ground) can ask for an exact cuboid collider instead: [hx, hy, hz, x, y, z]
       cuboid: o.cuboid,
+      backdrop: !!o.backdrop, // the page itself: spells ignore it rather than being refused by it
     });
     ent.anchorY = o.anchorY ?? Math.min(...hulls.map((h) => h.minY));
     this._setPieces(ent, hulls);
@@ -278,10 +276,31 @@ export class World {
     ent.removed = true;
   }
 
-  /** Queue a horizontal shove; applied as a velocity over the next few steps. */
-  shove(ent, delta) {
-    ent.push.add(delta);
-    ent.body.wakeUp();
+  /**
+   * Move a whole entity by `delta` in one go (the world catching up with a line
+   * of text that has already shifted). Loose bodies stop at the first solid
+   * thing in the way. Returns the fraction of the move that happened.
+   */
+  slide(ent, delta) {
+    const body = ent.body;
+    if (!body) return 0;
+    let k = 1;
+    if (ent.type === 'dynamic') {
+      const lift = 0.03; // so resting on the ground doesn't count as being blocked by it
+      for (let i = 0; i < body.numColliders(); i++) {
+        const c = body.collider(i);
+        const p = c.translation();
+        const hit = this.physics.castShape(
+          { x: p.x, y: p.y + lift, z: p.z }, c.rotation(), delta, c.shape, 0, 1, false,
+          undefined, QUERY_SOLID, undefined, body,
+        );
+        if (hit) k = Math.min(k, Math.max(0, hit.time_of_impact - 0.02));
+      }
+    }
+    const t = body.translation();
+    body.setTranslation({ x: t.x + delta.x * k, y: t.y + delta.y * k, z: t.z + delta.z * k }, true);
+    this._syncOne(ent);
+    return k;
   }
 
   /** Lean on the top of a body for a while: a sideways force applied at its highest point. */
@@ -305,19 +324,6 @@ export class World {
         if ((l.t -= dt) <= 0) ent.leaning = null;
       }
       if (ent.life !== undefined && (ent.life -= dt) <= 0) this.dead.push(ent);
-      if (ent.push.lengthSq() > 1e-8 && ent.body) {
-        const left = ent.push.length();
-        const s = Math.min(left, PUSH_SPEED * dt);
-        const k = s / left;
-        const lv = ent.body.linvel();
-        ent.body.setLinvel({ x: (ent.push.x * k) / dt, y: lv.y, z: (ent.push.z * k) / dt }, true);
-        ent.push.multiplyScalar(1 - k);
-        if (ent.push.lengthSq() <= 1e-8) ent.pushStop = true;
-      } else if (ent.pushStop) {
-        const lv = ent.body.linvel();
-        ent.body.setLinvel({ x: 0, y: lv.y, z: 0 }, true);
-        ent.pushStop = false;
-      }
     }
     this.physics.step();
     for (const ent of this.entities.values()) {

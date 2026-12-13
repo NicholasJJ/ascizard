@@ -75,9 +75,16 @@ export class Editor {
         if (!this.hasSelection && this.caret.c > 0) this.caret.c--;
         spells.erase(this.rect, this.hasSelection ? this.sweep : -1);
         return true;
-      case 'Tab':
-        spells.indent(this.rect, this.rect.c0, e.shiftKey ? -1 : 1);
+      case 'Tab': {
+        const dir = e.shiftKey ? -1 : 1;
+        const { c0, c1 } = this.rect;
+        if ((dir < 0 && c0 === 0) || (dir > 0 && c1 === COLS - 1)) return true;
+        spells.indent(this.rect, c0, dir);
+        // the caret rides along with the text it is pushing, as in any editor
+        this.caret.c += dir;
+        if (this.anchor) this.anchor.c += dir;
         return true;
+      }
     }
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && e.key !== ' ') {
       const { c0, r0, c1, r1 } = this.rect;
