@@ -1,0 +1,21 @@
+// The text grid is a fixed size (like a terminal) so that "one text line" always
+// means the same angular size in the world, whatever the window size.
+export const COLS = 110;
+export const ROWS = 40;
+export const HUD_ROWS = 3;
+export const VIEW_ROWS = ROWS - HUD_ROWS;
+
+// Each text cell is rendered as SSX x SSY sub-pixels in the id/normal/depth buffer.
+// Cells are twice as tall as wide, so SSY = 2 * SSX keeps the sub-pixels square.
+export const SSX = 4;
+export const SSY = 8;
+
+export const FOV_Y = 60;
+
+export const PALETTE = {
+  paper: '#f4f1e8',
+  ink: '#1c1b18',
+  // fg palette indices used by entities / hud
+  fg: ['#1c1b18', '#2a6fb0', '#b03a2a', '#a8a394', '#6b675c'],
+};
+export const COLOR = { INK: 0, WATER: 1, DANGER: 2, DIM: 3, SOFT: 4 };

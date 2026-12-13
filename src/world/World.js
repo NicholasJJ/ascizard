@@ -1,0 +1,345 @@
+// The 3D world: a three.js scene that only ever gets drawn into an
+// id/normal/depth buffer (see ascii/AsciiView.js), plus a Rapier physics world.
+import * as THREE from 'three';
+import { buildHull, components } from './convex.js';
+
+/** Per-entity render flags, looked up by id while turning the buffer into text. */
+export const FLAG = {
+  EDGELESS: 1, // never produces outline characters
+  FLAT: 2, // no crease lines inside this entity
+  NO_DEPTH: 4, // no depth-discontinuity lines inside this entity
+  GLYPH: 8, // cells it covers are drawn with its fill character
+  DOTS: 16, // blank cells get a sparse dot lattice (ground texture)
+};
+
+export const GROUP = { WORLD: 1, PLAYER: 2, WATER: 4, PROJECTILE: 8 };
+export const groups = (member, filter) => ((member << 16) | filter) >>> 0;
+/** Query filter that sees solid world geometry only (no player, water, projectiles). */
+export const QUERY_SOLID = groups(GROUP.PLAYER, GROUP.WORLD);
+
+const PUSH_SPEED = 2.5;
+
+const VERT = /* glsl */ `
+  varying vec3 vNormal;
+  varying float vDepth;
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vNormal = normalMatrix * normal;
+    vDepth = -mv.z;
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+const FRAG = /* glsl */ `
+  uniform float uId;
+  uniform float uFlat;
+  varying vec3 vNormal;
+  varying float vDepth;
+  void main() {
+    vec3 n = uFlat > 0.5 ? vec3(0.0, 0.0, 1.0) : normalize(vNormal);
+    gl_FragColor = vec4(uId, n.x, n.y, vDepth);
+  }
+`;
+
+const UNIT_SPHERE = new THREE.SphereGeometry(1, 10, 7);
+const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+
+const V = (p) => (Array.isArray(p) ? { x: p[0], y: p[1], z: p[2] } : p ?? { x: 0, y: 0, z: 0 });
+
+export class World {
+  constructor(RAPIER) {
+    this.R = RAPIER;
+    this.physics = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+    this.scene = new THREE.Scene();
+    this.entities = new Map();
+    this.nextId = 1;
+    this.flags = new Uint8Array(1024);
+    this.fill = new Uint16Array(1024);
+    this.color = new Uint8Array(1024);
+    this.dead = [];
+    this.game = null; // set by main: { say(), onHit(), player }
+  }
+
+  get(id) {
+    return this.entities.get(id);
+  }
+
+  _register(ent) {
+    const id = this.nextId++;
+    if (id >= this.flags.length) {
+      const grow = (a) => { const b = new a.constructor(a.length * 2); b.set(a); return b; };
+      this.flags = grow(this.flags);
+      this.fill = grow(this.fill);
+      this.color = grow(this.color);
+    }
+    ent.id = id;
+    ent.flags = ent.flags ?? 0;
+    this.flags[id] = ent.flags;
+    this.fill[id] = ent.fill ? ent.fill.charCodeAt(0) : 0;
+    this.color[id] = ent.color ?? 0;
+    ent.group = new THREE.Group();
+    ent.material = new THREE.ShaderMaterial({
+      uniforms: { uId: { value: id }, uFlat: { value: ent.flags & FLAG.FLAT ? 1 : 0 } },
+      vertexShader: VERT,
+      fragmentShader: FRAG,
+    });
+    ent.push = new THREE.Vector3();
+    ent.pieces = ent.pieces ?? [];
+    this.scene.add(ent.group);
+    this.entities.set(id, ent);
+    return ent;
+  }
+
+  /**
+   * A solid made of convex pieces.
+   * opts: { name, pieces: Vector3[][] | hulls, position, rotation, type: 'fixed'|'dynamic',
+   *         sliceable, anchored, fill, flags, color, density, friction, linvel, angvel }
+   */
+  addConvex(o) {
+    const hulls = o.hulls ?? o.pieces.map(buildHull).filter(Boolean);
+    if (!hulls.length) return null;
+    const R = this.R;
+    const type = o.type ?? 'fixed';
+    const p = V(o.position);
+    const desc = (type === 'fixed' ? R.RigidBodyDesc.fixed() : R.RigidBodyDesc.dynamic()).setTranslation(p.x, p.y, p.z);
+    if (o.rotation) desc.setRotation(o.rotation);
+    if (o.linvel) desc.setLinvel(o.linvel.x, o.linvel.y, o.linvel.z);
+    if (o.angvel) desc.setAngvel(o.angvel);
+    const ent = this._register({
+      kind: 'convex',
+      name: o.name ?? 'thing',
+      type,
+      body: this.physics.createRigidBody(desc),
+      sliceable: o.sliceable ?? true,
+      anchored: o.anchored ?? type === 'fixed',
+      pushable: type === 'dynamic',
+      density: o.density ?? 1,
+      friction: o.friction ?? 0.8,
+      fill: o.fill,
+      flags: o.flags,
+      color: o.color,
+      // Very large hulls make shape-casts unreliable; big static slabs (the
+      // ground) can ask for an exact cuboid collider instead: [hx, hy, hz, x, y, z]
+      cuboid: o.cuboid,
+    });
+    ent.anchorY = o.anchorY ?? Math.min(...hulls.map((h) => h.minY));
+    this._setPieces(ent, hulls);
+    this._syncOne(ent);
+    return ent;
+  }
+
+  /** A small dynamic sphere drawn as a glyph (water drops, projectiles). */
+  addBall(o) {
+    const R = this.R;
+    const p = V(o.position);
+    const desc = R.RigidBodyDesc.dynamic()
+      .setTranslation(p.x, p.y, p.z)
+      .setLinearDamping(o.damping ?? 0)
+      .setGravityScale(o.gravityScale ?? 1)
+      .setCcdEnabled(!!o.ccd);
+    if (o.linvel) desc.setLinvel(o.linvel.x, o.linvel.y, o.linvel.z);
+    const ent = this._register({
+      kind: 'ball',
+      name: o.name ?? 'ball',
+      type: 'dynamic',
+      body: this.physics.createRigidBody(desc),
+      radius: o.radius,
+      sliceable: false,
+      pushable: o.pushable ?? true,
+      fill: o.glyph,
+      flags: o.flags ?? FLAG.FLAT | FLAG.EDGELESS | FLAG.GLYPH,
+      color: o.color,
+      life: o.life,
+      update: o.update,
+    });
+    this.physics.createCollider(
+      R.ColliderDesc.ball(o.radius)
+        .setDensity(o.density ?? 1)
+        .setFriction(o.friction ?? 0.2)
+        .setRestitution(o.restitution ?? 0)
+        .setCollisionGroups(o.groups ?? groups(GROUP.WORLD, 0xffff)),
+      ent.body,
+    );
+    const mesh = new THREE.Mesh(UNIT_SPHERE, ent.material);
+    mesh.scale.setScalar(o.radius * (o.visualScale ?? 1));
+    ent.group.add(mesh);
+    this._syncOne(ent);
+    return ent;
+  }
+
+  /** Something you can see but not touch (pickups). */
+  addGhost(o) {
+    const ent = this._register({
+      kind: 'ghost',
+      name: o.name ?? 'ghost',
+      type: 'ghost',
+      body: null,
+      sliceable: false,
+      pushable: false,
+      fill: o.glyph,
+      flags: o.flags ?? FLAG.FLAT | FLAG.EDGELESS | FLAG.GLYPH,
+      color: o.color,
+      update: o.update,
+    });
+    const mesh = new THREE.Mesh(UNIT_BOX, ent.material);
+    mesh.scale.setScalar(o.size ?? 0.5);
+    ent.group.add(mesh);
+    const p = V(o.position);
+    ent.group.position.set(p.x, p.y, p.z);
+    ent.group.updateMatrixWorld();
+    return ent;
+  }
+
+  _setPieces(ent, hulls) {
+    for (const piece of ent.pieces) {
+      ent.group.remove(piece.mesh);
+      if (piece.collider) this.physics.removeCollider(piece.collider, true);
+    }
+    ent.pieces = [];
+    for (const hull of hulls) {
+      const flat = new Float32Array(hull.points.length * 3);
+      hull.points.forEach((p, i) => p.toArray(flat, i * 3));
+      const q = ent.cuboid;
+      const desc = q
+        ? this.R.ColliderDesc.cuboid(q[0], q[1], q[2]).setTranslation(q[3], q[4], q[5])
+        : this.R.ColliderDesc.convexHull(flat);
+      if (!desc) continue;
+      desc.setDensity(ent.density).setFriction(ent.friction).setCollisionGroups(groups(GROUP.WORLD, 0xffff));
+      const collider = this.physics.createCollider(desc, ent.body);
+      const mesh = new THREE.Mesh(hull.geometry, ent.material);
+      ent.group.add(mesh);
+      ent.pieces.push({ hull, mesh, collider });
+    }
+  }
+
+  /**
+   * Replace an entity's pieces after a carve. Pieces that no longer touch the
+   * rest break off into their own dynamic bodies; for anchored (fixed) entities
+   * anything no longer connected to the base breaks off.
+   */
+  recut(ent, hulls) {
+    const kept = new Set(hulls);
+    for (const piece of ent.pieces) if (!kept.has(piece.hull)) piece.hull.geometry.dispose();
+    if (!hulls.length) {
+      this.remove(ent, true);
+      return [];
+    }
+    const comps = components(hulls);
+    let stay = [];
+    let leave = [];
+    if (ent.type === 'fixed') {
+      for (const c of comps) {
+        const holds = !ent.anchored || c.some((h) => h.minY <= ent.anchorY + 0.05);
+        (holds ? stay : leave).push(c);
+      }
+    } else {
+      const vol = (c) => c.reduce((s, h) => s + h.volume, 0);
+      comps.sort((a, b) => vol(b) - vol(a));
+      stay = [comps[0]];
+      leave = comps.slice(1);
+    }
+    const t = ent.body.translation();
+    const r = ent.body.rotation();
+    const moving = ent.type === 'dynamic';
+    const chunks = leave.map((c) =>
+      this.addConvex({
+        name: ent.name,
+        hulls: c,
+        position: { x: t.x, y: t.y, z: t.z },
+        rotation: { x: r.x, y: r.y, z: r.z, w: r.w },
+        type: 'dynamic',
+        sliceable: ent.sliceable,
+        density: ent.density,
+        friction: ent.friction,
+        fill: ent.fill,
+        flags: ent.flags,
+        color: ent.color,
+        linvel: moving ? ent.body.linvel() : null,
+        angvel: moving ? ent.body.angvel() : null,
+      }),
+    );
+    if (stay.length) {
+      this._setPieces(ent, stay.flat());
+      if (moving) ent.body.wakeUp();
+    } else {
+      this.remove(ent, true);
+    }
+    return chunks;
+  }
+
+  remove(ent, keepGeometry = false) {
+    if (!this.entities.has(ent.id)) return;
+    if (!keepGeometry) for (const piece of ent.pieces) piece.hull.geometry.dispose();
+    if (ent.body) this.physics.removeRigidBody(ent.body);
+    this.scene.remove(ent.group);
+    ent.material.dispose();
+    this.entities.delete(ent.id);
+    this.flags[ent.id] = 0;
+    this.fill[ent.id] = 0;
+    ent.removed = true;
+  }
+
+  /** Queue a horizontal shove; applied as a velocity over the next few steps. */
+  shove(ent, delta) {
+    ent.push.add(delta);
+    ent.body.wakeUp();
+  }
+
+  /** Lean on the top of a body for a while: a sideways force applied at its highest point. */
+  lean(ent, dir, accel, seconds) {
+    let top = -Infinity;
+    const p = new THREE.Vector3();
+    for (const piece of ent.pieces) {
+      for (const q of piece.hull.points) top = Math.max(top, p.copy(q).applyMatrix4(ent.group.matrixWorld).y);
+    }
+    ent.leaning = { dir: dir.clone(), accel, t: seconds, height: top - ent.body.worldCom().y };
+  }
+
+  step(dt) {
+    for (const ent of this.entities.values()) {
+      if (ent.update) ent.update(ent, dt, this);
+      if (ent.leaning) {
+        const l = ent.leaning;
+        const c = ent.body.worldCom();
+        const j = ent.body.mass() * l.accel * dt;
+        ent.body.applyImpulseAtPoint({ x: l.dir.x * j, y: 0, z: l.dir.z * j }, { x: c.x, y: c.y + l.height, z: c.z }, true);
+        if ((l.t -= dt) <= 0) ent.leaning = null;
+      }
+      if (ent.life !== undefined && (ent.life -= dt) <= 0) this.dead.push(ent);
+      if (ent.push.lengthSq() > 1e-8 && ent.body) {
+        const left = ent.push.length();
+        const s = Math.min(left, PUSH_SPEED * dt);
+        const k = s / left;
+        const lv = ent.body.linvel();
+        ent.body.setLinvel({ x: (ent.push.x * k) / dt, y: lv.y, z: (ent.push.z * k) / dt }, true);
+        ent.push.multiplyScalar(1 - k);
+        if (ent.push.lengthSq() <= 1e-8) ent.pushStop = true;
+      } else if (ent.pushStop) {
+        const lv = ent.body.linvel();
+        ent.body.setLinvel({ x: 0, y: lv.y, z: 0 }, true);
+        ent.pushStop = false;
+      }
+    }
+    this.physics.step();
+    for (const ent of this.entities.values()) {
+      if (ent.body && ent.type === 'dynamic' && ent.body.translation().y < -40) this.dead.push(ent);
+    }
+    for (const ent of this.dead) this.remove(ent);
+    this.dead.length = 0;
+  }
+
+  _syncOne(ent) {
+    if (!ent.body) return;
+    const t = ent.body.translation();
+    const r = ent.body.rotation();
+    ent.group.position.set(t.x, t.y, t.z);
+    ent.group.quaternion.set(r.x, r.y, r.z, r.w);
+    ent.group.updateMatrixWorld();
+  }
+
+  sync() {
+    for (const ent of this.entities.values()) {
+      if (ent.type === 'dynamic') this._syncOne(ent);
+      else if (ent.kind === 'ghost') ent.group.updateMatrixWorld();
+    }
+  }
+}

@@ -1,0 +1,103 @@
+// Edit mode: the screen behaves like a (very opinionated) text editor.
+// A caret, a rectangular selection, and keys that cast spells on the text.
+import { COLS, VIEW_ROWS } from '../config.js';
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+export class Editor {
+  constructor(game) {
+    this.game = game;
+    this.caret = { c: COLS >> 1, r: VIEW_ROWS >> 1 };
+    this.anchor = null; // other corner of the selection, if any
+    this.dragging = false;
+  }
+
+  get rect() {
+    const a = this.anchor ?? this.caret, b = this.caret;
+    return { c0: Math.min(a.c, b.c), r0: Math.min(a.r, b.r), c1: Math.max(a.c, b.c), r1: Math.max(a.r, b.r) };
+  }
+
+  /** Which way the selection was dragged: +1 = left to right, -1 = right to left. */
+  get sweep() {
+    return this.anchor && this.caret.c < this.anchor.c ? -1 : 1;
+  }
+
+  get hasSelection() {
+    return !!this.anchor && (this.anchor.c !== this.caret.c || this.anchor.r !== this.caret.r);
+  }
+
+  select(c0, r0, c1 = c0, r1 = r0) {
+    this.anchor = { c: c0, r: r0 };
+    this.caret = { c: c1, r: r1 };
+  }
+
+  _clampCell(cell) {
+    return { c: clamp(cell.c, 0, COLS - 1), r: clamp(cell.r, 0, VIEW_ROWS - 1) };
+  }
+
+  mouseDown(cell) {
+    this.caret = this._clampCell(cell);
+    this.anchor = { ...this.caret };
+    this.dragging = true;
+  }
+
+  mouseMove(cell) {
+    if (this.dragging) this.caret = this._clampCell(cell);
+  }
+
+  mouseUp() {
+    this.dragging = false;
+    if (!this.hasSelection) this.anchor = null;
+  }
+
+  _move(dc, dr, extend) {
+    if (extend && !this.anchor) this.anchor = { ...this.caret };
+    if (!extend) this.anchor = null;
+    this.caret = this._clampCell({ c: this.caret.c + dc, r: this.caret.r + dr });
+  }
+
+  /** Returns true if the key was handled. */
+  key(e) {
+    const { spells } = this.game;
+    const step = e.altKey ? 5 : 1;
+    switch (e.key) {
+      case 'Escape': this.game.setMode('walk'); return true;
+      case 'ArrowLeft': this._move(-step, 0, e.shiftKey); return true;
+      case 'ArrowRight': this._move(step, 0, e.shiftKey); return true;
+      case 'ArrowUp': this._move(0, -step, e.shiftKey); return true;
+      case 'ArrowDown': this._move(0, step, e.shiftKey); return true;
+      case 'Home': this._move(-COLS, 0, e.shiftKey); return true;
+      case 'End': this._move(COLS, 0, e.shiftKey); return true;
+      case 'Delete':
+        spells.erase(this.rect, this.sweep);
+        return true;
+      case 'Backspace':
+        if (!this.hasSelection && this.caret.c > 0) this.caret.c--;
+        spells.erase(this.rect, this.hasSelection ? this.sweep : -1);
+        return true;
+      case 'Tab':
+        spells.indent(this.rect, this.rect.c0, e.shiftKey ? -1 : 1);
+        return true;
+    }
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && e.key !== ' ') {
+      const { c0, r0, c1, r1 } = this.rect;
+      const cells = [];
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) cells.push({ c, r });
+      if (spells.write(e.key, cells) && !this.hasSelection) this._move(1, 0, false);
+      return true;
+    }
+    return false;
+  }
+
+  /** Mark the selection / caret in the screen's inverse-video layer. */
+  overlay(screen, time) {
+    screen.inv.fill(0);
+    if (this.game.mode !== 'edit') return;
+    const { c0, r0, c1, r1 } = this.rect;
+    if (this.hasSelection) {
+      for (let r = r0; r <= r1; r++) screen.inv.fill(1, r * screen.cols + c0, r * screen.cols + c1 + 1);
+    } else if (Math.floor(time * 2.5) % 2 === 0) {
+      screen.inv[this.caret.r * screen.cols + this.caret.c] = 1;
+    }
+  }
+}
