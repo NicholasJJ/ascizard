@@ -289,16 +289,24 @@ export class Spells {
       if (ent.kind === 'ball') { world.remove(ent); tally.gone++; changed = true; continue; }
       if (ent.kind !== 'convex') continue;
       if (!ent.sliceable) { tally.held++; continue; }
-      // If the entity doesn't visibly continue past an edge of the selection,
-      // widen the cut by a cell on that side so no invisible sliver survives.
-      const l = view.presentIn(id, c0 - 1, r0, c0 - 1, r1) ? 0 : 1;
-      const r = view.presentIn(id, c1 + 1, r0, c1 + 1, r1) ? 0 : 1;
-      const t = view.presentIn(id, c0, r0 - 1, c1, r0 - 1) ? 0 : 1;
-      const b = view.presentIn(id, c0, r1 + 1, c1, r1 + 1) ? 0 : 1;
-      const planes = view.frustumPlanes(c0 - l, r0 - t, c1 + 1 + r, r1 + 1 + b);
+      let planes;
+      const icon = view.iconRegion(id, c0, r0, c1, r1);
+      if (icon) {
+        // drawn as an icon: the erased part of the icon is scaled onto the real thing
+        planes = view.frustumPlanes(icon.x0, icon.y0, icon.x1, icon.y1);
+      } else {
+        // If the entity doesn't visibly continue past an edge of the selection,
+        // widen the cut by a cell on that side so no invisible sliver survives.
+        const l = view.presentIn(id, c0 - 1, r0, c0 - 1, r1) ? 0 : 1;
+        const r = view.presentIn(id, c1 + 1, r0, c1 + 1, r1) ? 0 : 1;
+        const t = view.presentIn(id, c0, r0 - 1, c1, r0 - 1) ? 0 : 1;
+        const b = view.presentIn(id, c0, r1 + 1, c1, r1 + 1) ? 0 : 1;
+        planes = view.frustumPlanes(c0 - l, r0 - t, c1 + 1 + r, r1 + 1 + b);
+      }
       const wasStanding = ent.type === 'fixed';
       const res = carve(world, ent, planes);
       if (!res.changed) continue;
+      world.stripIcons(ent); // what's left is no longer the thing its icon showed
       changed = true;
       tally.cut++;
       tally.broke += res.chunks.length;
@@ -335,8 +343,16 @@ export class Spells {
         if (world.slide(ent, deltaAt(ent.body.translation())) > 0.05) { tally.moved++; changed = true; }
         else tally.held++;
       } else if (ent.kind === 'convex' && ent.sliceable) {
-        const res = slideRegion(world, ent, [bottom, top, left], deltaAt);
-        if (res.changed) { tally.moved++; tally.loose += res.chunks.length; changed = true; }
+        // for an icon, the line through it is scaled onto the real thing, as in _erase
+        const icon = view.iconRegion(id, col, r0, view.cols, r1);
+        const planes = icon ? view.frustumPlanes(icon.x0, icon.y0, icon.x1, icon.y1).slice(0, 3) : [bottom, top, left];
+        const res = slideRegion(world, ent, planes, icon ? (p) => deltaAt(p).multiplyScalar(icon.scale) : deltaAt);
+        if (res.changed) {
+          world.stripIcons(ent);
+          tally.moved++;
+          tally.loose += res.chunks.length;
+          changed = true;
+        }
       } else if (ent.kind === 'convex') {
         tally.held++;
       }

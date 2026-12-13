@@ -10,7 +10,22 @@ export const FLAG = {
   NO_DEPTH: 4, // no depth-discontinuity lines inside this entity
   GLYPH: 8, // cells it covers are drawn with its fill character
   DOTS: 16, // blank cells get a sparse dot lattice (ground texture)
+  TERRAIN: 32, // smooth landscape: no crease lines, but steep parts are outlined and hatched
 };
+
+/**
+ * Normalise an icon spec into [{ rows, w, h }, ...], largest first.
+ * Accepts one icon (an array of strings, one per text row) or a list of icons
+ * to step down through as the thing gets smaller on screen.
+ */
+export function makeIcons(spec) {
+  if (!spec) return null;
+  const list = typeof spec[0] === 'string' ? [spec] : spec;
+  return list.map((rows) => {
+    const w = Math.max(...rows.map((r) => r.length));
+    return { rows: rows.map((r) => r.padEnd(w, ' ')), w, h: rows.length };
+  });
+}
 
 export const GROUP = { WORLD: 1, PLAYER: 2, WATER: 4, PROJECTILE: 8 };
 export const groups = (member, filter) => ((member << 16) | filter) >>> 0;
@@ -118,11 +133,89 @@ export class World {
       // ground) can ask for an exact cuboid collider instead: [hx, hy, hz, x, y, z]
       cuboid: o.cuboid,
       backdrop: !!o.backdrop, // the page itself: spells ignore it rather than being refused by it
+      // What to draw once the thing is smaller on screen than this (see AsciiView).
+      icons: makeIcons(o.icons ?? o.icon),
+      iconCull: o.iconCull,
+      // Part of a bigger thing whose icon stands for all of it (a castle's
+      // towers): hidden whenever that entity is drawn as its icon.
+      hideWith: o.hideWith,
     });
     ent.anchorY = o.anchorY ?? Math.min(...hulls.map((h) => h.minY));
+    // local-space bounding box, used to measure how big the thing is on screen
+    ent.box = new THREE.Box3();
+    for (const h of hulls) for (const q of h.points) ent.box.expandByPoint(q);
+    // an icon that stands for a whole group needs the group's extent: [x0, y0, z0, x1, y1, z1]
+    if (o.iconBox) ent.box.set(new THREE.Vector3(...o.iconBox.slice(0, 3)), new THREE.Vector3(...o.iconBox.slice(3)));
     this._setPieces(ent, hulls);
     this._syncOne(ent);
     return ent;
+  }
+
+  /**
+   * Landscape: a square heightfield centred on the origin. Not made of convex
+   * pieces, so it can't be cut; spells treat it as the page things stand on.
+   * opts: { name, size, segments, height: (x, z) => y, flags }
+   */
+  addTerrain(o) {
+    const n = o.segments, size = o.size, step = size / n, half = size / 2;
+    const pos = new Float32Array((n + 1) * (n + 1) * 3);
+    const heights = new Float32Array((n + 1) * (n + 1));
+    for (let j = 0; j <= n; j++) {
+      for (let i = 0; i <= n; i++) {
+        const k = j * (n + 1) + i;
+        const x = -half + i * step, z = -half + j * step;
+        heights[k] = o.height(x, z);
+        pos[k * 3] = x;
+        pos[k * 3 + 1] = heights[k];
+        pos[k * 3 + 2] = z;
+      }
+    }
+    const idx = new Uint32Array(n * n * 6);
+    let t = 0;
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+        idx[t++] = a; idx[t++] = c; idx[t++] = b;
+        idx[t++] = b; idx[t++] = c; idx[t++] = d;
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geometry.setIndex(new THREE.BufferAttribute(idx, 1));
+    geometry.computeVertexNormals();
+
+    const ent = this._register({
+      kind: 'terrain',
+      name: o.name ?? 'ground',
+      type: 'fixed',
+      body: this.physics.createRigidBody(this.R.RigidBodyDesc.fixed()),
+      sliceable: false,
+      pushable: false,
+      backdrop: true,
+      flags: o.flags ?? FLAG.TERRAIN | FLAG.DOTS,
+    });
+    this.physics.createCollider(
+      this.R.ColliderDesc.trimesh(pos, idx).setFriction(0.9).setCollisionGroups(groups(GROUP.WORLD, 0xffff)),
+      ent.body,
+    );
+    ent.group.add(new THREE.Mesh(geometry, ent.material));
+    ent.group.updateMatrixWorld();
+    /** Height of the terrain surface at a point (exactly as meshed). */
+    ent.heightAt = (x, z) => {
+      const fx = Math.min(n - 1e-6, Math.max(0, (x + half) / step)), fz = Math.min(n - 1e-6, Math.max(0, (z + half) / step));
+      const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+      const a = heights[j * (n + 1) + i], b = heights[j * (n + 1) + i + 1];
+      const c = heights[(j + 1) * (n + 1) + i], d = heights[(j + 1) * (n + 1) + i + 1];
+      return u + v <= 1 ? a + u * (b - a) + v * (c - a) : d + (1 - u) * (c - d) + (1 - v) * (b - d);
+    };
+    return ent;
+  }
+
+  /** A damaged thing no longer looks like its icon: from now on it is drawn as it really is. */
+  stripIcons(ent) {
+    ent.icons = null;
+    ent._asIcon = false;
+    ent.group.visible = true;
   }
 
   /** A small dynamic sphere drawn as a glyph (water drops, projectiles). */

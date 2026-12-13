@@ -62,3 +62,62 @@ export function mulberry32(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+/** A gabled roof: a triangular prism sitting on y = baseY with its ridge along z. */
+export function gablePoints(w, d, h, baseY = 0, overhang = 0.3) {
+  const hw = w / 2 + overhang, hd = d / 2 + overhang;
+  return [
+    new THREE.Vector3(-hw, baseY, -hd), new THREE.Vector3(hw, baseY, -hd),
+    new THREE.Vector3(-hw, baseY, hd), new THREE.Vector3(hw, baseY, hd),
+    new THREE.Vector3(0, baseY + h, -hd), new THREE.Vector3(0, baseY + h, hd),
+  ];
+}
+
+/** A four-sided pyramid sitting on y = baseY. */
+export function pyramidPoints(w, d, h, baseY = 0, ox = 0, oz = 0) {
+  return [
+    new THREE.Vector3(ox - w / 2, baseY, oz - d / 2), new THREE.Vector3(ox + w / 2, baseY, oz - d / 2),
+    new THREE.Vector3(ox - w / 2, baseY, oz + d / 2), new THREE.Vector3(ox + w / 2, baseY, oz + d / 2),
+    new THREE.Vector3(ox, baseY + h, oz),
+  ];
+}
+
+/** Move a point cloud. */
+export function offsetPoints(points, x, y, z) {
+  for (const p of points) p.set(p.x + x, p.y + y, p.z + z);
+  return points;
+}
+
+// ---- smooth value noise, for terrain ----------------------------------------
+
+function hash2(ix, iz) {
+  let h = Math.imul(ix, 374761393) ^ Math.imul(iz, 668265263) ^ 0x5bf03635;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+export function noise2(x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z);
+  const fx = x - ix, fz = z - iz;
+  const sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
+  const a = hash2(ix, iz), b = hash2(ix + 1, iz), c = hash2(ix, iz + 1), d = hash2(ix + 1, iz + 1);
+  return a + (b - a) * sx + (c - a) * sz + (a - b - c + d) * sx * sz;
+}
+
+/** Fractal noise in 0..1. */
+export function fbm(x, z, octaves = 4) {
+  let sum = 0, amp = 0.5, norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * noise2(x, z);
+    norm += amp;
+    amp *= 0.5;
+    x *= 2;
+    z *= 2;
+  }
+  return sum / norm;
+}
+
+export function smoothstep(a, b, x) {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}

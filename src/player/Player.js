@@ -7,6 +7,7 @@ const HALF_HEIGHT = 0.5;
 const RADIUS = 0.3;
 const EYE = 0.62; // above the capsule centre
 const SPEED = 6;
+const RUN = 2.3; // speed multiplier while sprinting
 const JUMP = 6.5;
 const GRAVITY = 20;
 
@@ -41,7 +42,7 @@ export class Player {
     this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch + dPitch));
   }
 
-  /** input: { forward, strafe, jump } with forward/strafe in -1..1 */
+  /** input: { forward, strafe, jump, sprint } with forward/strafe in -1..1 */
   fixedUpdate(dt, input) {
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
     let mx = -s * input.forward + c * input.strafe;
@@ -53,7 +54,8 @@ export class Player {
     if (this.grounded && input.jump) this.vy = JUMP;
     this.vy -= GRAVITY * dt;
 
-    const want = { x: mx * SPEED * dt, y: this.vy * dt, z: mz * SPEED * dt };
+    const speed = SPEED * (input.sprint ? RUN : 1);
+    const want = { x: mx * speed * dt, y: this.vy * dt, z: mz * speed * dt };
     this.cc.computeColliderMovement(this.collider, want, undefined, QUERY_SOLID);
     const got = this.cc.computedMovement();
     this.grounded = this.cc.computedGrounded();

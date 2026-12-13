@@ -8,6 +8,10 @@ import { Player } from './player/Player.js';
 import { Editor } from './edit/Editor.js';
 import { Spells, GLYPHS } from './spells.js';
 import { buildDemo } from './level/demo.js';
+import { buildVillage } from './level/village.js';
+
+// ?scene=demo for the spell sandbox; the village is the visual test scene
+const SCENES = { village: buildVillage, demo: buildDemo };
 
 const STEP = 1 / 60;
 const LOOK = 0.0023;
@@ -35,12 +39,13 @@ class Game {
     this.world.physics.timestep = STEP;
     this.camera = new THREE.PerspectiveCamera(FOV_Y, COLS / (2 * VIEW_ROWS), 0.1, 900);
     this.view = new AsciiView(this.screen, this.world, this.camera, { cols: COLS, rows: VIEW_ROWS, ssx: SSX, ssy: SSY });
-    this.player = new Player(this.world, this.camera);
     this.spells = new Spells(this);
     this.editor = new Editor(this);
-    buildDemo(this.world);
+    const scene = new URLSearchParams(location.search).get('scene');
+    const info = (SCENES[scene] ?? buildVillage)(this.world, this) ?? {};
+    this.player = new Player(this.world, this.camera, info.start, info.yaw ?? 0);
     this.bind();
-    this.say('You know two spells of un-writing: erase and indent. Find glyphs to write with.', 9);
+    this.say(info.intro ?? 'You know two spells of un-writing: erase and indent. Find glyphs to write with.', 9);
     requestAnimationFrame((t) => this.frame(t));
   }
 
@@ -119,12 +124,13 @@ class Game {
   }
 
   input() {
-    if (this.mode !== 'walk') return { forward: 0, strafe: 0, jump: false };
+    if (this.mode !== 'walk') return { forward: 0, strafe: 0, jump: false, sprint: false };
     const k = this.keys;
     return {
       forward: (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0),
       strafe: (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0),
       jump: k.has('Space'),
+      sprint: k.has('ShiftLeft') || k.has('ShiftRight'),
     };
   }
 
@@ -185,7 +191,7 @@ class Game {
     if (this.msgT > 0) s.write(1, top + 2, `> ${this.msg}`.slice(0, COLS - 2));
     else {
       const help = this.mode === 'walk'
-        ? 'WASD move | mouse (click to capture) or arrows look | Space jump | E edit the text'
+        ? 'WASD move (Shift run) | mouse (click to capture) or arrows look | Space jump | E edit the text'
         : 'click/drag or arrows (+Shift) select | Del erase | Tab / Shift+Tab indent | type a glyph | Esc walk';
       s.write(1, top + 2, help, COLOR.SOFT);
     }
