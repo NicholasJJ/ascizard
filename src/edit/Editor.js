@@ -50,6 +50,13 @@ export class Editor {
     if (!this.hasSelection) this.anchor = null;
   }
 
+  /** Drop the selection and put the caret at a cell. */
+  _collapse(c, r) {
+    this.anchor = null;
+    this.dragging = false;
+    this.caret = this._clampCell({ c, r });
+  }
+
   _move(dc, dr, extend) {
     if (extend && !this.anchor) this.anchor = { ...this.caret };
     if (!extend) this.anchor = null;
@@ -69,20 +76,25 @@ export class Editor {
       case 'Home': this._move(-COLS, 0, e.shiftKey); return true;
       case 'End': this._move(COLS, 0, e.shiftKey); return true;
       case 'Delete':
-        spells.erase(this.rect, this.sweep);
+      case 'Backspace': {
+        // As in a text file: deleting a selection leaves the caret where it
+        // began; with no selection Backspace eats the cell to the left.
+        const selected = this.hasSelection;
+        if (!selected && e.key === 'Backspace' && this.caret.c > 0) this.caret.c--;
+        const rect = this.rect;
+        spells.erase(rect, selected ? this.sweep : e.key === 'Backspace' ? -1 : 1);
+        this._collapse(rect.c0, rect.r0);
         return true;
-      case 'Backspace':
-        if (!this.hasSelection && this.caret.c > 0) this.caret.c--;
-        spells.erase(this.rect, this.hasSelection ? this.sweep : -1);
-        return true;
+      }
       case 'Tab': {
         const dir = e.shiftKey ? -1 : 1;
         const { c0, c1 } = this.rect;
         if ((dir < 0 && c0 === 0) || (dir > 0 && c1 === COLS - 1)) return true;
-        spells.indent(this.rect, c0, dir);
-        // the caret rides along with the text it is pushing, as in any editor
-        this.caret.c += dir;
-        if (this.anchor) this.anchor.c += dir;
+        const rect = this.rect;
+        spells.indent(rect, c0, dir);
+        // the selection goes, and the caret rides along with the text it is
+        // pushing, as in any editor
+        this._collapse(c0 + dir, rect.r0);
         return true;
       }
     }
@@ -90,7 +102,8 @@ export class Editor {
       const { c0, r0, c1, r1 } = this.rect;
       const cells = [];
       for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) cells.push({ c, r });
-      if (spells.write(e.key, cells) && !this.hasSelection) this._move(1, 0, false);
+      // typing over a selection replaces it; either way the caret ends up after the new text
+      if (spells.write(e.key, cells)) this._collapse(Math.min(c1 + 1, COLS - 1), r1);
       return true;
     }
     return false;

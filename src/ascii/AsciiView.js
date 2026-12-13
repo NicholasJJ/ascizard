@@ -19,6 +19,7 @@ const NORMAL_EDGE = 0.36; // squared xy-normal difference that counts as a creas
 const MIN_EDGE_POINTS = 3;
 const GLYPH_MIN = 3; // sub-pixels of a glyph entity needed to show its glyph
 const PRESENT_MIN = 2; // sub-pixels needed for an entity to count as "in" a cell
+const GROUND_SLACK = 1.25; // see _owns()
 const DOT_SPACING = 2; // metres between ground dots
 const DOT_RANGE = 34;
 
@@ -53,9 +54,30 @@ export class AsciiView {
       depthBuffer: true,
     });
     this.buf = new Float32Array(this.W * this.H * 4);
-    this.owner = new Int32Array(cols * rows);
+    this.owner = new Int32Array(cols * rows); // entity covering most of each cell...
+    this.ownerDepth = new Float32Array(cols * rows); // ...and how far away it is there
+    // Which entity each drawn character belongs to (0 = nobody: blank, or sky),
+    // and how far away it is. Spells use this to know whose text they touch.
+    this.charId = new Int32Array(cols * rows);
+    this.charDepth = new Float32Array(cols * rows);
+    // When two things' outlines share a cell, the character drawn is a blend of
+    // both. soloChar is what the main owner's outline would be on its own, and
+    // under* describe the other one's.
+    this.soloChar = new Uint16Array(cols * rows);
+    this.underId = new Int32Array(cols * rows);
+    this.underChar = new Uint16Array(cols * rows);
+    this.underDepth = new Float32Array(cols * rows);
+    this._s = { n: 0, nV: 0, nH: 0, sx: 0, sy: 0, sxx: 0, syy: 0, sxy: 0, vx: 0, vxx: 0, vy: 0, hy: 0, hyy: 0 };
+    this._nIds = 0;
     this._ids = new Int32Array(ssx * ssy + 1);
     this._cnt = new Int32Array(ssx * ssy + 1);
+    this._dep = new Float32Array(ssx * ssy + 1);
+    // per-cell tally of which entity owns the outline bits found in it
+    this._eIds = new Int32Array(4 * ssx * ssy + 4);
+    this._eCnt = new Int32Array(4 * ssx * ssy + 4);
+    this._eDep = new Float32Array(4 * ssx * ssy + 4);
+    this._nE = 0;
+    this._ext = null;
 
     this.ty = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
     this.tx = this.ty * camera.aspect;
@@ -70,7 +92,19 @@ export class AsciiView {
     gl.render(this.world.scene, this.camera);
     gl.readRenderTargetPixels(this.target, 0, 0, this.W, this.H, this.buf);
     gl.setRenderTarget(null);
+    this._ext = null;
     this._analyze();
+  }
+
+  /** Note that the sub-pixel at buffer offset `o` owns one outline bit of the current cell. */
+  _tally(o) {
+    const id = this.buf[o];
+    const ids = this._eIds;
+    let k = 0;
+    for (; k < this._nE; k++) if (ids[k] === id) break;
+    if (k === this._nE) { ids[k] = id; this._eCnt[k] = 0; this._nE++; }
+    this._eCnt[k]++;
+    this._eDep[k] = this.buf[o + 3];
   }
 
   _edge(o, o2) {
@@ -90,12 +124,82 @@ export class AsciiView {
 
   /**
    * Of two neighbouring sub-pixels, does the first one own the outline between
-   * them? The nearer surface does; when they are about the same distance (a
-   * thing standing on the ground) the first (upper / left) one does.
+   * them? The nearer surface does. `slack` lets the first one keep it when the
+   * second is only a little nearer: used for vertical neighbours, so a thing
+   * standing on the ground owns its own bottom edge.
    */
-  _owns(o, o2) {
+  _owns(o, o2, slack = 1) {
     const a = this.buf[o + 3] || Infinity, b = this.buf[o2 + 3] || Infinity;
-    return a <= b * 1.25;
+    return a <= b * slack;
+  }
+
+  /**
+   * Look at one cell's block of sub-pixels and add up its outline bits into
+   * this._s. With `only` < 0 every bit counts, and the entities present in the
+   * cell and the owners of the bits are tallied too; with `only` = an entity
+   * id, just the bits that entity owns count (what its outline would look like
+   * with nothing else in the cell).
+   */
+  _scan(cx, cy, only) {
+    const { ssx, ssy, W, H, buf } = this;
+    const ids = this._ids, cnt = this._cnt, dep = this._dep;
+    const all = only < 0;
+    const W4 = W * 4;
+    let nIds = 0;
+    let n = 0, nV = 0, nH = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    let vx = 0, vxx = 0, vy = 0, hy = 0, hyy = 0; // separate sums for the vertical and the horizontal bits
+    if (all) this._nE = 0;
+    for (let j = 0; j < ssy; j++) {
+      const py = cy * ssy + j;
+      const rowO = (H - 1 - py) * W; // buffer rows run bottom-up
+      for (let i = 0; i < ssx; i++) {
+        const px = cx * ssx + i;
+        const o = (rowO + px) * 4;
+        if (all) {
+          const id = buf[o];
+          let k = 0;
+          for (; k < nIds; k++) if (ids[k] === id) { cnt[k]++; break; }
+          if (k === nIds) { ids[nIds] = id; dep[nIds] = buf[o + 3]; cnt[nIds++] = 1; }
+        }
+        // Outline bits between this sub-pixel and its neighbours. Each bit is
+        // owned by the nearer of its two surfaces, and one that falls exactly
+        // on a cell boundary is drawn in its owner's cell - so a thing's
+        // outline is always in its own cells, and cells you empty stay empty.
+        if (px + 1 < W && this._edge(o, o + 4)) {
+          const mine = this._owns(o, o + 4);
+          const w = mine ? o : o + 4;
+          if ((i < ssx - 1 || mine) && (all || buf[w] === only)) {
+            const x = i + 1, y = j + 0.5;
+            n++; nV++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; vx += x; vxx += x * x; vy += y;
+            if (all) this._tally(w);
+          }
+        }
+        if (i === 0 && px > 0 && this._edge(o - 4, o) && !this._owns(o - 4, o) && (all || buf[o] === only)) {
+          const y = j + 0.5;
+          n++; nV++; sy += y; syy += y * y; vy += y;
+          if (all) this._tally(o);
+        }
+        if (py + 1 < H && this._edge(o, o - W4)) {
+          const mine = this._owns(o, o - W4, GROUND_SLACK);
+          const w = mine ? o : o - W4;
+          if ((j < ssy - 1 || mine) && (all || buf[w] === only)) {
+            const x = i + 0.5, y = j + 1;
+            n++; nH++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; hy += y; hyy += y * y;
+            if (all) this._tally(w);
+          }
+        }
+        if (j === 0 && py > 0 && this._edge(o + W4, o) && !this._owns(o + W4, o, GROUND_SLACK) && (all || buf[o] === only)) {
+          const x = i + 0.5;
+          n++; nH++; sx += x; sxx += x * x;
+          if (all) this._tally(o);
+        }
+      }
+    }
+    if (all) this._nIds = nIds;
+    const s = this._s;
+    s.n = n; s.nV = nV; s.nH = nH; s.sx = sx; s.sy = sy; s.sxx = sxx; s.syy = syy; s.sxy = sxy;
+    s.vx = vx; s.vxx = vxx; s.vy = vy; s.hy = hy; s.hyy = hyy;
+    return s;
   }
 
   _analyze() {
@@ -103,54 +207,26 @@ export class AsciiView {
     const { chars, fg } = this.screen;
     const stride = this.screen.cols;
     const { flags, fill, color } = this.world;
-    const ids = this._ids, cnt = this._cnt;
-    const W4 = W * 4;
+    const ids = this._ids, cnt = this._cnt, dep = this._dep;
+    const { charId, charDepth, soloChar, underId, underChar, underDepth } = this;
 
     for (let cy = 0; cy < rows; cy++) {
       for (let cx = 0; cx < cols; cx++) {
-        let nIds = 0;
-        let n = 0, nV = 0, nH = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
-        let vx = 0, vxx = 0, vy = 0, hy = 0, hyy = 0; // separate sums for the vertical and the horizontal outline bits
-        for (let j = 0; j < ssy; j++) {
-          const py = cy * ssy + j;
-          const rowO = (H - 1 - py) * W; // buffer rows run bottom-up
-          for (let i = 0; i < ssx; i++) {
-            const px = cx * ssx + i;
-            const o = (rowO + px) * 4;
-            const id = buf[o];
-            let k = 0;
-            for (; k < nIds; k++) if (ids[k] === id) { cnt[k]++; break; }
-            if (k === nIds) { ids[nIds] = id; cnt[nIds++] = 1; }
-            // Outlines between this sub-pixel and its neighbours. An outline
-            // that falls exactly on a cell boundary belongs to the cell of the
-            // nearer surface, so a thing's outline is always drawn in its own
-            // cells (and cells you have emptied stay empty).
-            if (px + 1 < W && this._edge(o, o + 4) && (i < ssx - 1 || this._owns(o, o + 4))) {
-              const x = i + 1, y = j + 0.5;
-              n++; nV++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; vx += x; vxx += x * x; vy += y;
-            }
-            if (i === 0 && px > 0 && this._edge(o - 4, o) && !this._owns(o - 4, o)) {
-              const y = j + 0.5;
-              n++; nV++; sy += y; syy += y * y; vy += y;
-            }
-            if (py + 1 < H && this._edge(o, o - W4) && (j < ssy - 1 || this._owns(o, o - W4))) {
-              const x = i + 0.5, y = j + 1;
-              n++; nH++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; hy += y; hyy += y * y;
-            }
-            if (j === 0 && py > 0 && this._edge(o + W4, o) && !this._owns(o + W4, o)) {
-              const x = i + 0.5;
-              n++; nH++; sx += x; sxx += x * x;
-            }
-          }
-        }
+        const cell = cy * cols + cx;
+        const s = this._scan(cx, cy, -1);
+        const nIds = this._nIds;
 
         let best = 0;
         for (let k = 1; k < nIds; k++) if (cnt[k] > cnt[best]) best = k;
         const own = ids[best];
-        owner[cy * cols + cx] = own;
+        owner[cell] = own;
+        this.ownerDepth[cell] = dep[best] || Infinity;
 
         // glyph entities (water, projectiles, pickups) win over outlines
         let ch = 0, col = COLOR.INK;
+        let who = 0, far = 0; // whose character this is, and its depth
+        let under = 0, underCh = 0, underFar = 0; // a second thing's outline sharing the cell
+        let solo = 0;
         let gBest = 0;
         for (let k = 0; k < nIds; k++) {
           if (!(flags[ids[k]] & FLAG.GLYPH)) continue;
@@ -158,15 +234,31 @@ export class AsciiView {
           let total = 0;
           const g = fill[ids[k]];
           for (let m = 0; m < nIds; m++) if (fill[ids[m]] === g && flags[ids[m]] & FLAG.GLYPH) total += cnt[m];
-          if (total >= GLYPH_MIN && total > gBest) { gBest = total; ch = g; col = color[ids[k]]; }
+          if (total >= GLYPH_MIN && total > gBest) { gBest = total; ch = g; col = color[ids[k]]; who = ids[k]; far = dep[k]; }
         }
 
         if (!ch) {
-          if (n >= MIN_EDGE_POINTS) {
-            ch = lineChar(n, nV, nH, sx, sy, sxx, syy, sxy, vx, vxx, vy, hy, hyy, ssx, ssy);
+          if (s.n >= MIN_EDGE_POINTS) {
+            ch = lineChar(s, ssx, ssy);
+            // who owns most of the outline here, and who comes second?
+            const eIds = this._eIds, eCnt = this._eCnt, eDep = this._eDep;
+            let a = 0, b = -1;
+            for (let k = 1; k < this._nE; k++) {
+              if (eCnt[k] > eCnt[a]) { b = a; a = k; } else if (b < 0 || eCnt[k] > eCnt[b]) b = k;
+            }
+            who = eIds[a];
+            far = eDep[a];
+            if (b >= 0 && eCnt[b] >= 2) {
+              under = eIds[b];
+              underFar = eDep[b];
+              underCh = lineChar(this._scan(cx, cy, under), ssx, ssy);
+              solo = lineChar(this._scan(cx, cy, who), ssx, ssy);
+            }
           } else {
             ch = fill[own] || CH.SPACE;
             col = color[own];
+            who = own;
+            far = dep[best];
             if (ch === CH.SPACE && flags[own] & FLAG.DOTS) {
               const o = ((H - 1 - (cy * ssy + (ssy >> 1))) * W + cx * ssx + (ssx >> 1)) * 4;
               if (buf[o] === own && this._dot(cx, cy, buf[o + 3])) { ch = CH.DOT; col = COLOR.DIM; }
@@ -175,6 +267,12 @@ export class AsciiView {
         }
         chars[cy * stride + cx] = ch;
         fg[cy * stride + cx] = col;
+        charId[cell] = ch === CH.SPACE ? 0 : who;
+        charDepth[cell] = far || Infinity;
+        soloChar[cell] = solo || ch;
+        underId[cell] = under;
+        underChar[cell] = underCh;
+        underDepth[cell] = underFar || Infinity;
       }
     }
   }
@@ -251,6 +349,7 @@ export class AsciiView {
    * best row, so something straddling a line boundary 70/30 is still "one line".
    */
   extents() {
+    if (this._ext) return this._ext; // computed at most once per rendered frame
     const { ssx, ssy, W, H, buf, rows, cols } = this;
     const map = new Map();
     let lastId = 0, last = null;
@@ -274,6 +373,7 @@ export class AsciiView {
       [e.c0, e.c1] = span(e.colCnt);
       e.lines = e.r1 - e.r0 + 1;
     }
+    this._ext = map;
     return map;
   }
 
@@ -322,7 +422,9 @@ function span(counts) {
 }
 
 /** Pick an outline character from the outline points found inside one cell. */
-function lineChar(n, nV, nH, sx, sy, sxx, syy, sxy, vx, vxx, vy, hy, hyy, ssx, ssy) {
+function lineChar(s, ssx, ssy) {
+  const { n, nV, nH, sx, sy, sxx, syy, sxy, vx, vxx, vy, hy, hyy } = s;
+  if (n === 0) return 0;
   if (nH === 0) return CH.PIPE;
   const hMean = hy / nH;
   const hVar = hyy / nH - hMean * hMean;

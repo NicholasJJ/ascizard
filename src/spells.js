@@ -112,31 +112,125 @@ export class Spells {
   /**
    * Apply the pending edits to the screen as pure text edits, on top of the
    * freshly rendered view. Until they are committed this is all an edit is.
+   *
+   * Only text that the edit can really change is touched: characters belonging
+   * to something that can't be erased stay put under an erase, and characters
+   * belonging to something that won't move stay put under an indent.
    */
   overlay(screen) {
+    if (!this.pending.length) return;
+    const { view, world } = this.game;
     const { chars, fg, cols } = screen;
+    // Whose text is in each cell changes as the edits are applied one after
+    // another, so work on copies. Each cell has a main character and possibly a
+    // second thing's outline "under" it (see AsciiView).
+    const copy = (key, src) => {
+      const dst = (this[key] ??= new src.constructor(src.length));
+      dst.set(src);
+      return dst;
+    };
+    const who = copy('_who', view.charId), far = copy('_far', view.charDepth), solo = copy('_solo', view.soloChar);
+    const uWho = copy('_uWho', view.underId), uChar = copy('_uChar', view.underChar), uFar = copy('_uFar', view.underDepth);
+    const ext = view.extents();
+    const shifted = new Map(); // entity id -> columns earlier pending edits have already moved it
+    const TYPED = -1; // a glyph typed during this coyote time; not a thing in the world yet
+
+    const erasable = (id) => {
+      if (id === TYPED) return true;
+      const ent = world.get(id);
+      return !!ent && !ent.backdrop && (ent.kind === 'ball' || (ent.kind === 'convex' && ent.sliceable));
+    };
+
+    /** Take out of cell i whatever text `pred` selects; returns it as [char, colour, id, depth, ...]. */
+    const take = (i, pred, out) => {
+      const a = who[i] !== 0 && pred(who[i]);
+      const b = uWho[i] !== 0 && pred(uWho[i]);
+      if (a && (b || uWho[i] === 0)) {
+        if (out) out.push(chars[i], fg[i], who[i], far[i]);
+        chars[i] = 32; who[i] = 0; far[i] = Infinity; uWho[i] = 0;
+      } else if (a) {
+        // the other thing's outline is left behind on its own
+        if (out) out.push(solo[i], fg[i], who[i], far[i]);
+        chars[i] = solo[i] = uChar[i]; fg[i] = COLOR.INK; who[i] = uWho[i]; far[i] = uFar[i]; uWho[i] = 0;
+      } else if (b) {
+        if (out) out.push(uChar[i], COLOR.INK, uWho[i], uFar[i]);
+        chars[i] = solo[i]; uWho[i] = 0;
+      }
+    };
+    /** Set a character down in cell i, in front of or behind what is already there. */
+    const put = (i, ch, color, id, depth) => {
+      if (who[i] === 0) {
+        chars[i] = solo[i] = ch; fg[i] = color; who[i] = id; far[i] = depth;
+      } else if (depth <= far[i]) {
+        uWho[i] = who[i]; uChar[i] = solo[i]; uFar[i] = far[i];
+        chars[i] = solo[i] = ch; fg[i] = color; who[i] = id; far[i] = depth;
+      } else if (uWho[i] === 0) {
+        uWho[i] = id; uChar[i] = ch; uFar[i] = depth;
+      }
+    };
+    const eraseCells = (c0, r0, c1, r1) => {
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) take(r * cols + c, erasable, null);
+    };
+
     for (const op of this.pending) {
       if (op.type === 'erase') {
-        for (let r = op.r0; r <= op.r1; r++) chars.fill(32, r * cols + op.c0, r * cols + op.c1 + 1);
+        eraseCells(op.c0, op.r0, op.c1, op.r1);
       } else if (op.type === 'indent') {
-        for (let r = op.r0; r <= op.r1; r++) {
+        const { r0, r1, col, dir } = op;
+        if (dir < 0) {
+          if (col <= 0) continue;
+          eraseCells(col - 1, r0, col - 1, r1);
+        }
+        // the same test _indent() will apply when the world catches up
+        const verdict = new Map();
+        const movable = (id) => {
+          let m = verdict.get(id);
+          if (m === undefined) {
+            const ent = world.get(id);
+            if (!ent || ent.backdrop || !ent.body) m = false;
+            else if (ent.kind === 'convex' && ent.sliceable) m = true;
+            else if (!ent.pushable) m = false;
+            else {
+              const e = ext.get(id);
+              m = !!e && e.r0 >= r0 && e.r1 <= r1 && e.c0 + (shifted.get(id) ?? 0) >= col;
+            }
+            verdict.set(id, m);
+          }
+          return m;
+        };
+        const lifted = [];
+        const from = [];
+        for (let r = r0; r <= r1; r++) {
           const b = r * cols;
-          if (op.dir > 0) {
-            chars.copyWithin(b + op.col + 1, b + op.col, b + cols - 1);
-            fg.copyWithin(b + op.col + 1, b + op.col, b + cols - 1);
-            chars[b + op.col] = 32;
-          } else if (op.col > 0) {
-            chars.copyWithin(b + op.col - 1, b + op.col, b + cols);
-            fg.copyWithin(b + op.col - 1, b + op.col, b + cols);
-            chars[b + cols - 1] = 32;
+          // lift the movable text off the line...
+          lifted.length = 0;
+          from.length = 0;
+          for (let c = col; c < cols; c++) {
+            const before = lifted.length;
+            take(b + c, movable, lifted);
+            for (let k = before; k < lifted.length; k += 4) from.push(c);
+          }
+          // ...and set it down one column over
+          for (let k = 0; k < from.length; k++) {
+            const c = from[k] + dir;
+            if (c < 0 || c >= cols) continue;
+            const i = b + c, depth = lifted[k * 4 + 3];
+            // slid in behind something that is staying put (a crate going behind a wall)
+            if (view.ownerDepth[i] * 1.02 < depth && !movable(view.owner[i])) continue;
+            put(i, lifted[k * 4], lifted[k * 4 + 1], lifted[k * 4 + 2], depth);
           }
         }
+        for (const [id, m] of verdict) if (m) shifted.set(id, (shifted.get(id) ?? 0) + dir);
       } else {
         const code = op.glyph.charCodeAt(0);
         const color = GLYPHS[op.glyph].color ?? COLOR.INK;
         for (const { c, r } of op.cells) {
-          chars[r * cols + c] = code;
-          fg[r * cols + c] = color;
+          const i = r * cols + c;
+          chars[i] = solo[i] = code;
+          fg[i] = color;
+          who[i] = TYPED;
+          far[i] = 0;
+          uWho[i] = 0;
         }
       }
     }
