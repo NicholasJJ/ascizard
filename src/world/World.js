@@ -143,6 +143,7 @@ export class World {
       noShadow: !!o.noShadow,
       update: o.update,
       fine: !!o.fine, // a model with small parts (see buildHull, and AsciiView's silhouette rule)
+      talk: o.talk, // id of this character's dialogue script, if it can be spoken to
     });
     ent.anchorY = o.anchorY ?? Math.min(...hulls.map((h) => h.minY));
     // local-space bounding box, used to measure how big the thing is on screen

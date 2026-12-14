@@ -1,0 +1,34 @@
+# The merchant, at the stall on the north-west side of the square.
+
+name: the merchant
+
+[hello, hi, hey, morning]
+> hidden
+Fresh in, friend! Well. In.
+
+[wares, buy, sell, goods, trade, stall]
+Barrels, crates, and whatever's in them. I haven't looked. Adds to the mystery.
+
+[barrel, crate]
+Solid oak. You could drop a tower on one of those. Please don't.
+
+[price, cost, coin, money, gold]
+For you? Twice what it's worth. For anyone else, also that.
+
+[dragon, wyrm, beast]
+> sets: heard-of-dragon
+Bad for sheep, good for business. Everyone wants a bucket all of a sudden.
+
+[glyph, rune, sign, symbol, magic]
+> hidden
+I had a fellow through here drawing little marks in the air. Water came out. Ruined a good cheese.
+
+[cheese]
+> after: glyph
+> hidden
+It was a very good cheese.
+
+[*]
+I don't stock that.
+---
+Try the next village. There isn't one, but try.

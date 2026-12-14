@@ -17,6 +17,6 @@ export const PALETTE = {
   shade: '#d9d4c5', // paper in shadow
   ink: '#1c1b18',
   // fg palette indices used by entities / hud
-  fg: ['#1c1b18', '#2a6fb0', '#b03a2a', '#a8a394', '#6b675c'],
+  fg: ['#1c1b18', '#2a6fb0', '#b03a2a', '#a8a394', '#6b675c', '#cdc8b9', '#8a4b22'],
 };
-export const COLOR = { INK: 0, WATER: 1, DANGER: 2, DIM: 3, SOFT: 4 };
+export const COLOR = { INK: 0, WATER: 1, DANGER: 2, DIM: 3, SOFT: 4, FAINT: 5, VOICE: 6 }; // FAINT: contour lines; VOICE: what other people say

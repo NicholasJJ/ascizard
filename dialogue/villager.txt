@@ -1,0 +1,29 @@
+# Any villager without a part of their own.
+
+name: a villager
+
+[hello, hi, hey, morning]
+> hidden
+Morning.
+---
+Still morning, is it?
+
+[dragon, wyrm, beast]
+> sets: heard-of-dragon
+Don't. I only just got the children to sleep.
+
+[market, square, stall]
+Market's every day, on account of there being nothing else to do.
+
+[mayor]
+By the well, usually. Follow the sighing.
+
+[castle, lord]
+We look at it. It looks at us. That's the arrangement.
+
+[*]
+Couldn't tell you.
+---
+You'd want to ask the mayor.
+---
+Hm.

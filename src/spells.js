@@ -24,7 +24,9 @@ const TOPPLE_TIME = 1.2;
 export const COYOTE_TIME = 0.5;
 
 /**
- * Glyph spells: a character the player has collected. Typing it into a cell
+ * Glyph spells: a character the player has collected. They are symbols, never
+ * letters or digits: those are speech (see dialogue/Dialogue.js).
+ * Typing it into a cell
  * conjures its material wherever that cell's view ray lands in the world.
  * `at` = { origin, dir, dist (along ray, or null for open sky), cellW (metres) }
  */
@@ -52,7 +54,7 @@ export const GLYPHS = {
       while (game.water.length > MAX_WATER) game.world.remove(game.water.shift());
     },
   },
-  o: {
+  '@': {
     name: 'stone',
     filter: QUERY_SOLID,
     conjure(game, at) {

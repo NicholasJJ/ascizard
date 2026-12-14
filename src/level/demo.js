@@ -35,7 +35,7 @@ export function buildDemo(world) {
   });
   // The crate is iron: it can't be cut or slid apart, only moved as a whole.
   world.addConvex({ name: 'iron crate', type: 'dynamic', sliceable: false, pieces: [boxPoints(0.7, 0.7, 0.7)], position: [0, 0.36, -12.72], density: 0.6 });
-  pickup(world, 'o', [3, 1.1, -20]); // tucked out of sight of the doorway
+  pickup(world, '@', [3, 1.1, -20]); // tucked out of sight of the doorway
 
   // --- glyph spell: a water glyph to pick up and a basin to fill -------------
   pickup(world, '#', [-2.5, 1.1, -5]);

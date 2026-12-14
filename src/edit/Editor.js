@@ -1,6 +1,7 @@
 // Edit mode: the screen behaves like a (very opinionated) text editor.
 // A caret, a rectangular selection, and keys that cast spells on the text.
 import { COLS, VIEW_ROWS } from '../config.js';
+import { GLYPHS } from '../spells.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -65,18 +66,26 @@ export class Editor {
 
   /** Returns true if the key was handled. */
   key(e) {
-    const { spells } = this.game;
+    const { spells, dialogue } = this.game;
     const step = e.altKey ? 5 : 1;
     switch (e.key) {
       case 'Escape': this.game.setMode('walk'); return true;
+      case 'Enter': dialogue.send(); return true; // say what has been typed
       case 'ArrowLeft': this._move(-step, 0, e.shiftKey); return true;
       case 'ArrowRight': this._move(step, 0, e.shiftKey); return true;
       case 'ArrowUp': this._move(0, -step, e.shiftKey); return true;
       case 'ArrowDown': this._move(0, step, e.shiftKey); return true;
       case 'Home': this._move(-COLS, 0, e.shiftKey); return true;
       case 'End': this._move(COLS, 0, e.shiftKey); return true;
-      case 'Delete':
-      case 'Backspace': {
+      case 'Backspace':
+        if (dialogue.draftEndsAt(this.caret)) {
+          // still typing a sentence: take back a letter rather than casting erase
+          const at = dialogue.backspace();
+          this._collapse(at.c, at.r);
+          return true;
+        }
+      // falls through
+      case 'Delete': {
         // As in a text file: deleting a selection leaves the caret where it
         // began; with no selection Backspace eats the cell to the left.
         const selected = this.hasSelection;
@@ -97,6 +106,14 @@ export class Editor {
         this._collapse(c0 + dir, rect.r0);
         return true;
       }
+    }
+    // Letters, digits and plain punctuation are speech; a collected glyph is a spell.
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !GLYPHS[e.key] && dialogue.speakable(e.key)) {
+      const { c0, r0 } = this.rect;
+      if (this.hasSelection) this._collapse(c0, r0);
+      const next = dialogue.type(e.key, this.caret);
+      if (next) this._collapse(next.c, next.r);
+      return true;
     }
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && e.key !== ' ') {
       const { c0, r0, c1, r1 } = this.rect;

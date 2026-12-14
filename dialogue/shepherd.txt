@@ -1,0 +1,37 @@
+# The shepherd, by the gate of the pasture east of the square.
+
+name: the shepherd
+
+[hello, hi, hey, morning]
+> hidden
+Shh. You'll set them off.
+---
+Aye, hello.
+
+[sheep, ewe, flock, count]
+Five left. There were eight at lambing.
+
+I count them every hour now. It doesn't help, but I do it.
+
+[dragon, wyrm, beast, monster]
+> sets: heard-of-dragon
+It comes down at dusk, out of the north, quiet as an owl.
+
+Takes one and goes. Never the same one twice, ha.
+---
+Out of the north, at dusk. That's all I know and more than I like.
+
+[wool, shear]
+Come back in spring and bring your own shears.
+
+[dog]
+That's Burr. He's meant to be guarding. He's meant to be doing a lot of things.
+
+[mayor]
+> needs: mayor.dragon
+He told you to ask me? He's never once come out here to count.
+
+[*]
+Mm.
+---
+I'm counting. Don't make me start again.

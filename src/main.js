@@ -7,6 +7,7 @@ import { World } from './world/World.js';
 import { Player } from './player/Player.js';
 import { Editor } from './edit/Editor.js';
 import { Spells, GLYPHS } from './spells.js';
+import { Dialogue } from './dialogue/Dialogue.js';
 import { buildDemo } from './level/demo.js';
 import { buildVillage } from './level/village.js';
 
@@ -20,6 +21,7 @@ class Game {
   constructor() {
     this.mode = 'walk'; // 'walk' = move through the world, 'edit' = edit the text
     this.glyphs = new Set();
+    this.flags = new Set(); // things that have happened or been heard; dialogue scripts test and set these
     this.water = [];
     this.wounds = 0;
     this.msg = '';
@@ -42,9 +44,10 @@ class Game {
     // look-and-feel options being compared; remembered between visits
     const saved = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
     if (GROUND_MODES.includes(saved('ascizard.ground'))) this.view.ground = saved('ascizard.ground');
-    this.view.shadows = saved('ascizard.shadows') === 'on';
+    // shadows always start off: tried outdoors and set aside, kept behind H for later (dungeons?)
     this.spells = new Spells(this);
     this.editor = new Editor(this);
+    this.dialogue = new Dialogue(this);
     const scene = new URLSearchParams(location.search).get('scene');
     const info = (SCENES[scene] ?? buildVillage)(this.world, this) ?? {};
     this.player = new Player(this.world, this.camera, info.start, info.yaw ?? 0);
@@ -77,6 +80,7 @@ class Game {
       if (document.pointerLockElement) document.exitPointerLock();
     } else {
       this.spells.commit(); // the view is about to move; the world has to catch up first
+      this.dialogue.send(); // and anything half-typed gets said
       this.editor.anchor = null;
       this.lockPointer();
     }
@@ -94,7 +98,6 @@ class Game {
     const v = this.view;
     v.shadows = !v.shadows;
     v._shadowAge = 0;
-    try { localStorage.setItem('ascizard.shadows', v.shadows ? 'on' : 'off'); } catch { /* private mode */ }
     this.say(`Shadows ${v.shadows ? 'on' : 'off'}.`, 2.5);
   }
 
@@ -188,6 +191,8 @@ class Game {
     // once it runs out the world is changed and re-rendered to match.
     if (this.spells.update(dt)) this.view.render();
     this.spells.overlay(this.screen);
+    this.dialogue.update(dt);
+    this.dialogue.overlay(this.screen);
     this.drawHud();
     this.editor.overlay(this.screen, this.time);
     this.screen.draw();
@@ -201,6 +206,8 @@ class Game {
 
     const glyphs = this.glyphs.size ? [...this.glyphs].join(' ') : '(none yet)';
     let status = ` [${this.mode.toUpperCase()}]  glyphs: ${glyphs}   wounds: ${this.wounds}   ground: ${this.view.ground}   shadows: ${this.view.shadows ? 'on' : 'off'}`;
+    const partner = this.dialogue.partnerName;
+    if (partner) status += `   talking to: ${partner}`;
     if (this.mode === 'edit') {
       const { c, r } = this.editor.caret;
       const ent = this.world.get(this.view.owner[r * COLS + c]);
@@ -214,7 +221,7 @@ class Game {
     else {
       const help = this.mode === 'walk'
         ? 'WASD move (Shift run) | mouse/arrows look | Space jump | E edit the text | G ground style | H shadows'
-        : 'click/drag or arrows (+Shift) select | Del erase | Tab / Shift+Tab indent | type a glyph | Esc walk';
+        : 'click, then: type words + Enter to speak | Del erase | Tab / Shift+Tab indent | type a glyph | Esc walk';
       s.write(1, top + 2, help, COLOR.SOFT);
     }
   }

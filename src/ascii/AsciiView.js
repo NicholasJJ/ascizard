@@ -36,7 +36,7 @@ const HATCH_CHARS = [124, 58, 39, 124]; // | : '
  * Ways of texturing the ground, to compare:
  *   dots     - a sparse lattice of dots near the viewer
  *   grass    - sparse tufts, thicker in lush patches, none on bare earth
- *   contours - lines of equal height, in a lighter grey
+ *   contours - lines of equal height, in the faintest grey (the default)
  *   full     - every ground cell gets a character for what it is made of
  * Cliffs keep their hatching in the first two.
  */
@@ -121,7 +121,7 @@ export class AsciiView {
     this.underId = new Int32Array(cols * rows);
     this.underChar = new Uint16Array(cols * rows);
     this.underDepth = new Float32Array(cols * rows);
-    this.ground = 'dots'; // one of GROUND_MODES
+    this.ground = 'contours'; // one of GROUND_MODES
     this.shadows = false;
     this.sun = new THREE.Vector3(0.35, 0.8, 0.5).normalize(); // direction towards the sun: high in the south-east
     this._shadowAt = new THREE.Vector3();
@@ -605,7 +605,7 @@ export class AsciiView {
               const steep = !!(flags[own] & FLAG.TERRAIN) && this._steep(mid);
               let mark = 0;
               col = COLOR.DIM;
-              if (this.ground === 'contours') mark = this._contour(cx, cy, own, d);
+              if (this.ground === 'contours') { mark = this._contour(cx, cy, own, d); col = COLOR.FAINT; }
               else if (this.ground === 'full') mark = this._texture(cx, cy, d, own, steep);
               else if (steep) { mark = this._hatch(cx, cy, d); col = COLOR.SOFT; }
               else if (this.ground === 'grass') mark = this._grass(cx, cy, d, own);
@@ -870,6 +870,14 @@ export class AsciiView {
     }
     this._ext = map;
     return map;
+  }
+
+  /** Where a world point is on screen: fractional cell coordinates and view depth, or null if behind the viewer. */
+  project(p) {
+    const v = this._v.set(p.x, p.y, p.z).applyMatrix4(this.camera.matrixWorldInverse);
+    const depth = -v.z;
+    if (depth < 0.2) return null;
+    return { c: (v.x / depth / this.tx * 0.5 + 0.5) * this.cols, r: (0.5 - (v.y / depth / this.ty) * 0.5) * this.rows, depth };
   }
 
   /** World-space ray through a point in a cell (fx, fy in 0..1 within the cell). */

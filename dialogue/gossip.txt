@@ -1,0 +1,37 @@
+# The gossip, in the square near the mayor.
+
+name: the gossip
+
+[hello, hi, hey, morning]
+> hidden
+Oh, a new face! Sit, sit. Well, stand. There's nowhere to sit.
+
+[mayor]
+Nineteen years he's had that hat. I've had the same broom for twenty and nobody bows to me.
+
+[dragon, wyrm, beast]
+> sets: heard-of-dragon
+They say it's the old one from the stories, woken up cross.
+
+I say it's hungry. Everything's simpler than people want it to be.
+
+[castle, lord, keep]
+Nobody's seen his lordship since the thaw. The guard says he's "not receiving." I say he's not there.
+
+[witch, hag, hermit]
+There's a woman lives above the second cliffs who talks to the weather. It answers, they say.
+
+[weather, rain, cloud, sky]
+> after: witch
+Go on, laugh. But it only ever rains when she's had an argument.
+
+[story, stories, news, rumour, rumor, gossip]
+> hidden
+I don't gossip. I inform.
+
+[*]
+Mm-hm, mm-hm. And then what?
+---
+You don't say.
+---
+Well I never.

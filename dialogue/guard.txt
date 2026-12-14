@@ -1,0 +1,35 @@
+# The guard, outside the castle gate on the knoll.
+
+name: the guard
+
+[hello, hi, hey, morning]
+> hidden
+State your business.
+---
+You again.
+
+[castle, keep, gate, enter, inside]
+Gate's open, isn't it? Lord says I'm to guard it, not shut it.
+
+[lord, master]
+His lordship is not receiving. His lordship has not been receiving since the spring.
+
+[dragon, wyrm, beast]
+> sets: heard-of-dragon
+I've seen it. Circles the far peaks like it's waiting for something.
+
+If it comes for the gate I have a spear and a strong opinion.
+
+[spear, weapon, sword]
+> after: dragon
+> hidden
+It's a good spear. I've never had to find out how good.
+
+[business, visit, visiting]
+> hidden
+Visiting. Right. Wipe your feet.
+
+[*]
+Move along.
+---
+I'm on duty.

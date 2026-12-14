@@ -1,0 +1,51 @@
+# The mayor stands by the well in the market square.
+# Format: see README.md in this folder.
+
+name: the mayor
+
+[hello, hi, hey, greetings, morning]
+> hidden
+Morning. Mind the hens, they've no respect for office.
+---
+Yes, yes. Hello again.
+
+[dragon, wyrm, beast, monster]
+> sets: heard-of-dragon
+That blasted dragon! Round and round the peaks, bold as you like.
+
+Three sheep gone this month. Ask the shepherd, she keeps the count.
+---
+I've said my piece on the dragon. Three sheep! Write that down.
+
+[sheep, ewe, flock]
+Finest wool in the valley, when it stays in the valley.
+
+[castle, keep, lord, tower]
+The lord's up on his knoll with the gate shut. We pay the tithe and he pays us no mind.
+
+The guard might say more. Might not.
+
+[village, town, valley, here]
+Forty souls, one well, and a road nobody takes. We like it. Mostly.
+
+[well, water]
+Sweetest water this side of the pass. Don't lean on the roof, it's older than I am.
+
+[road, pass, mountain]
+One road in, the same road out. Snow shuts it by midwinter.
+
+[mayor, you, name]
+> hidden
+Mayor these nineteen years. Nobody else wanted the hat.
+
+[witch, hag, hermit]
+> after: dragon
+> hidden
+Who told you about her? ...Up past the second cliffs. We don't go there.
+
+[*]
+Hm? Speak up, I'm a busy man.
+---
+I've no idea what you're on about.
+---
+Is that a complaint? Complaints are Thursdays.

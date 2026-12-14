@@ -1,0 +1,21 @@
+# The cat, by the well.
+
+name: the cat
+
+[fish, mouse, milk]
+...mrrrow?
+
+[cat, kitty, puss]
+> hidden
+Mrrp.
+
+[dragon]
+> hidden
+Hssss.
+
+[*]
+Mrrp.
+---
+...
+---
+Prrrr.

@@ -117,3 +117,16 @@ export function cloud(rng) {
   }
   return pieces;
 }
+
+/** A dragon, about 14 m across the wings. Origin at its body, facing +z. */
+export function dragon() {
+  const wing = (side) => at(rotatePoints(boxPoints(6.5, 0.12, 3.2, side * 3.25, 0, 0), 'z', side * 0.22), side * 0.6, 0.3, 0.4);
+  return [
+    ellipsoidPoints(1.0, 0.9, 3.2), // body
+    wing(-1),
+    wing(1),
+    at(rotatePoints(boxPoints(0.6, 0.6, 2.6, 0, 0, 1.3), 'x', -0.35), 0, 0.3, 2.6), // neck, raised
+    at(ellipsoidPoints(0.5, 0.45, 0.9), 0, 1.4, 5.2), // head
+    at(rotatePoints(boxPoints(0.5, 0.4, 5, 0, 0, -2.5), 'x', 0.12), 0, 0, -2.8), // tail
+  ];
+}

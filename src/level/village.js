@@ -63,6 +63,7 @@ const ICON = {
     ['~~'],
   ],
   // birds flap: their icon alternates between these two sets
+  dragon: [['\\\\_/^\\_//', '    V~~   '], ['~^v^~'], ['w']],
   birdUp: [['\\v/'], ['v']],
   birdDown: [['-v-'], ['-']],
 };
@@ -161,8 +162,9 @@ export function buildVillage(world, game) {
     name, type: 'dynamic', position: [x, H(x, z) + (extra.lift ?? 0.02), z], pieces, icons, iconCull: 0.2, fine: true, ...extra,
   });
   // living things keep their feet under them
-  const creature = (name, x, z, yaw, pieces, icons) => loose(name, x, z, pieces, icons, { rotation: yawQuat(yaw), upright: true });
-  const person = (x, z, yaw = 0) => creature('villager', x, z, yaw, model.human(rng), ICON.person);
+  const creature = (name, x, z, yaw, pieces, icons, extra = {}) => loose(name, x, z, pieces, icons, { rotation: yawQuat(yaw), upright: true, ...extra });
+  // `talk` names the script in /dialogue this person speaks from
+  const person = (name, talk, x, z, yaw = 0) => creature(name, x, z, yaw, model.human(rng), ICON.person, { talk });
   const barrel = (x, z) => loose('barrel', x, z, model.barrel(), ICON.barrel);
   const crate = (x, z, y = 0) => loose('crate', x, z, [boxPoints(0.7, 0.7, 0.7, 0, 0.35, 0)], ICON.crate, { lift: y + 0.02, density: 0.6 });
   const stall = (x, z, yaw) => {
@@ -197,8 +199,16 @@ export function buildVillage(world, game) {
   for (const [dx, dz, yaw] of [[-6, -4, 0.2], [6, -5, -0.3], [-7, 4, 1.4], [7, 5, -1.5], [2, 8, 0.1]]) stall(SQUARE.x + dx, SQUARE.z + dz, yaw);
   for (const [dx, dz] of [[-4.4, -4.6], [-4.0, -3.7], [7.6, -4.2], [3.8, 7.6], [-7.6, 6.2], [8.2, 6.6]]) barrel(SQUARE.x + dx, SQUARE.z + dz);
   for (const [dx, dz, y] of [[4.3, -5.6, 0], [5.0, -6.0, 0], [4.6, -5.8, 0.72], [-8.4, 2.4, 0], [0.4, 9.4, 0]]) crate(SQUARE.x + dx, SQUARE.z + dz, y);
-  for (const [dx, dz, yaw] of [[-5.2, -2.6, 0.3], [5.2, -3.4, -0.4], [-1.5, 2.2, 1], [1.2, 3.1, -2], [-6.2, 5.6, 1.6], [3.2, 6.2, 0], [0.5, -6.5, 3]]) person(SQUARE.x + dx, SQUARE.z + dz, yaw);
-  creature('cat', SQUARE.x + 1.6, SQUARE.z - 0.6, 2.2, model.cat(), ICON.cat);
+  for (const [name, talk, dx, dz, yaw] of [
+    ['the mayor', 'mayor', -1.5, 2.2, 1],
+    ['the gossip', 'gossip', 1.2, 3.1, -2],
+    ['the merchant', 'merchant', -5.2, -2.6, 0.3],
+    ['a villager', 'villager', 5.2, -3.4, -0.4],
+    ['a villager', 'villager', -6.2, 5.6, 1.6],
+    ['a villager', 'villager', 3.2, 6.2, 0],
+    ['a villager', 'villager', 0.5, -6.5, 3],
+  ]) person(name, talk, SQUARE.x + dx, SQUARE.z + dz, yaw);
+  creature('the cat', SQUARE.x + 1.6, SQUARE.z - 0.6, 2.2, model.cat(), ICON.cat, { talk: 'cat' });
   creature('dog', SQUARE.x - 3.2, SQUARE.z + 7.4, -0.8, model.dog(), ICON.dog);
   for (const [dx, dz, yaw] of [[9.5, 0.5, 0.3], [10.2, 1.4, 2], [9.2, 2.2, -1.2], [10.8, 0.2, 3.6]]) creature('hen', SQUARE.x + dx, SQUARE.z + dz, yaw, model.hen(), ICON.hen);
   loose('cart', SQUARE.x - 2.5, SQUARE.z + 13, model.cart(), ICON.cart, { rotation: yawQuat(0.4) });
@@ -262,6 +272,7 @@ export function buildVillage(world, game) {
   for (const [x, z, yaw] of [[38, 10, 0.4], [43, 13, 2.1], [40, 16.5, -1], [45, 9, 1.2], [37.5, 15, 0]]) {
     creature('sheep', x, z, yaw, model.sheep(), ICON.ewe);
   }
+  person('the shepherd', 'shepherd', P.x0 - 1.4, P.z0 + 11, -1.4); // by the pasture gate
 
   // ---- the castle ------------------------------------------------------------------
 
@@ -312,6 +323,7 @@ export function buildVillage(world, game) {
     ],
   });
   claim(CASTLE.x, CASTLE.z, CASTLE.foot);
+  person('the guard', 'guard', CASTLE.x + 3.4, CASTLE.z + 15.4, 0.2); // outside the gate
 
   // ---- forest: thick on the shelves above the cliffs, a few trees on the valley floor ---
 
@@ -393,12 +405,29 @@ export function buildVillage(world, game) {
     }
   }
 
+  let da = 2.2;
+  world.addConvex({
+    name: 'the dragon',
+    position: [0, 150, -150],
+    pieces: model.dragon(),
+    anchored: false,
+    icons: ICON.dragon,
+    iconCull: 0.03,
+    noShadow: true,
+    update(ent, dt, w) {
+      da += (17 / 190) * dt;
+      ent.body.setTranslation({ x: Math.cos(da) * 190, y: 150 + Math.sin(da * 3) * 12, z: -140 + Math.sin(da) * 150 }, false);
+      ent.body.setRotation(yawQuat(Math.atan2(-Math.sin(da) * 190, Math.cos(da) * 150)), false); // nose along its path
+      w._syncOne(ent);
+    },
+  });
+
   // every glyph is available here: this scene is for looking at, not for finding things
   game.glyphs.add('#');
-  game.glyphs.add('o');
+  game.glyphs.add('@');
   return {
     start: { x: 0, y: H(0, 88), z: 88 },
     yaw: 0,
-    intro: 'The road comes down out of the pass, and there is the village. (?scene=demo for the old sandbox)',
+    intro: 'The road comes down into the village. To talk to someone: E, click near them, type, Enter.',
   };
 }
