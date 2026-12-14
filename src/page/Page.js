@@ -4,7 +4,8 @@
 // things through a slot in the wall, bought by talking. Eyes make the page
 // draw what it describes: the jar, and the orbs of foo dripping into it from a
 // hole in the ceiling. A ladder lets the page be scrolled up into the cave the
-// foo comes from (cave.js), where erasing rock re-routes it.
+// foo comes from (cave.js), where erasing dirt, and sliding lines of stone
+// aside with Tab, re-routes it.
 //
 // World layout: the room is ROWS rows tall, and its top row is the bottom row
 // of the cave (the bedrock with the hole in it), so the cave stacks directly on
@@ -15,7 +16,7 @@
 import { COLS, ROWS, COLOR } from '../config.js';
 import { parseScript } from '../dialogue/parse.js';
 import peddlerText from '/dialogue/peddler.txt?raw';
-import { Economy, ITEMS, DIG_COST } from './economy.js';
+import { Economy, ITEMS, DIG_COST, STONE_COST, SLIDE_COST } from './economy.js';
 import { Cave, CAVE_H, HOLE_X } from './cave.js';
 import { Talk } from './Talk.js';
 import { STATS, statsFromRates, writeStats } from './stats.js';
@@ -35,7 +36,7 @@ const HEAR_SCROLL = 12; // scrolled further up than this, the peddler can't hear
 const GRAVITY = 30, MAX_FALL = 26; // rows / s^2, rows / s
 const MAX_SCROLL = CAVE_H - 1;
 const SAVE_EVERY = 5;
-export const SAVE_KEY = 'ascizard.page.2';
+export const SAVE_KEY = 'ascizard.page.3';
 // the cells of one jar row in the order they fill: the middle first, like a pile
 const FILL_ORDER = Array.from({ length: JAR_W }, (_, i) => (i % 2 ? -1 : 1) * Math.ceil(i / 2));
 const ASKS_PRICE = /\b(how much|price|cost|what does|what do)\b/i;
@@ -190,23 +191,53 @@ export class Page {
     return { x0: c0, y0: y(r0), x1: c1, y1: y(r1) };
   }
 
-  /** What erasing these screen cells would take: { rock, foo, fixed, cost }, or null if there is no cave there. */
+  /**
+   * What erasing these screen cells would take, or null if there is no cave
+   * there: { rock, stone, foo, fixed, solid (rock + stone), cost }.
+   */
   quote(rect = this.rect) {
     const cr = this.caveRect(rect);
     if (!cr) return null;
     const found = this.cave.survey(cr.x0, cr.y0, cr.x1, cr.y1);
-    return { ...found, cost: found.rock * DIG_COST };
+    return { ...found, solid: found.rock + found.stone, cost: found.rock * DIG_COST + found.stone * STONE_COST };
+  }
+
+  /** What Tab (dir 1) or Shift+Tab (dir -1) would do to these screen cells: a plan from Cave.planSlide with its cost, or null. */
+  slideQuote(dir, rect = this.rect) {
+    const cr = this.caveRect(rect);
+    if (!cr) return null;
+    const plan = this.cave.planSlide(cr.x0, cr.y0, cr.x1, cr.y1, dir);
+    return { ...plan, cost: plan.solid * SLIDE_COST };
+  }
+
+  /**
+   * Indent: push the selected text one place along its lines. All the lines
+   * move or none do, so a slab stays in one piece.
+   */
+  indent(dir, rect = this.rect) {
+    const plan = this.slideQuote(dir, rect);
+    if (!plan || (!plan.rows.length && !plan.blocked)) return false;
+    if (plan.blocked) {
+      this.remark('There is no gap on that line for it to slide into. Erase a character of dirt to make one.');
+      return false;
+    }
+    if (!this.econ.spend(plan.cost)) {
+      this.remark(`Sliding ${count(plan.solid)} takes ${plan.cost} foo. You have ${this.econ.foo}.`);
+      return false;
+    }
+    this.cave.slide(plan, dir);
+    return true;
   }
 
   erase(rect) {
     const q = this.quote(rect);
     const cr = this.caveRect(rect);
-    if (!q || (!q.rock && !q.foo)) {
+    if (!q || (!q.solid && !q.foo)) {
       if (q?.fixed) this.remark('That will not erase.');
       return false;
     }
     if (!this.econ.spend(q.cost)) {
-      this.remark(`Erasing ${count(q.rock)} of rock takes ${q.cost} foo. You have ${this.econ.foo}.`);
+      this.remark(`Erasing ${count(q.solid)} takes ${q.cost} foo${q.stone ? ` (stone is ${STONE_COST} each; Tab slides it)` : ''}. You have ${this.econ.foo}.`);
       return false;
     }
     this.cave.erase(cr.x0, cr.y0, cr.x1, cr.y1);
@@ -241,6 +272,16 @@ export class Page {
       case 'PageDown': this.scrollBy(-20); return true;
       case 'Enter': this.say(); return true;
       case 'Escape': return this.walk();
+      case 'Tab': {
+        const dir = e.shiftKey ? -1 : 1;
+        if (this.indent(dir)) {
+          // the selection rides along with the text it is pushing, as in any editor
+          const ride = (p) => { p.c = Math.max(0, Math.min(COLS - 1, p.c + dir)); };
+          ride(caret);
+          if (this.anchor) ride(this.anchor);
+        }
+        return true;
+      }
       case 'Delete':
       case 'Backspace': {
         if (talk.draftEndsAt(caret)) {
@@ -362,11 +403,14 @@ export class Page {
   hint() {
     const { econ, flags } = this;
     if (this.noteT > 0) return [this.note, COLOR.INK];
-    if (this.hasSelection) {
+    {
+      // what the selection would cost; with no selection, only when the caret is on stone (a dear mistake)
       const q = this.quote();
-      if (q?.rock) {
+      if (this.hasSelection ? q?.solid : q?.stone) {
         const can = q.cost <= econ.foo;
-        return [`Delete erases ${count(q.rock)} of rock for ${q.cost} foo.${can ? '' : ` You have ${econ.foo}.`}`, can ? COLOR.INK : COLOR.DANGER];
+        const slide = this.slideQuote(1);
+        const tab = slide.blocked ? 'Tab: no gap on the line to slide into.' : `Tab slides it along for ${slide.cost} (Shift+Tab: back).`;
+        return [`Delete erases ${count(q.solid)} for ${q.cost} foo.${can ? '' : ` You have ${econ.foo}.`}  ${tab}`, can ? COLOR.INK : COLOR.DANGER];
       }
     }
     if (flags.has('knocked') && !flags.has('peddler-met')) {
@@ -377,7 +421,7 @@ export class Page {
     }
     if (econ.owned.legs && this.scroll === 0) return ['Esc: step away from the wall and walk.', COLOR.SOFT];
     if (this.scroll > 0) {
-      return [`${econ.foo} foo  |  drag (or Shift+arrows) to select, Delete to erase: ${DIG_COST} foo a character of rock  |  PgUp / PgDn`, COLOR.SOFT];
+      return [`${econ.foo} foo  |  Delete erases (dirt ${DIG_COST}, stone @ ${STONE_COST})  |  Tab slides a line along (${SLIDE_COST} a character)  |  PgUp/PgDn`, COLOR.SOFT];
     }
     return null;
   }

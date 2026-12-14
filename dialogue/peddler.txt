@@ -66,7 +66,7 @@ My largest. {holds}. It was a cistern, properly speaking.
 > quote: {cost} foo. Yes, for a ladder.
 One ladder. Foo generation management, the last owner called it.
 
-Go up and look. There's more foo up there than ever comes down. Rock is only writing: select some and delete it.
+Go up and look. There's more foo up there than ever comes down. Dirt is only writing: select some and delete it.
 
 [legs, leg, walk, mobility, move, out, door]
 > needs: bought-ladder
@@ -78,7 +78,13 @@ Two legs, one after the other, through the slot. Mind how you go.
 
 You'll be as strong out here as your cups are fed in there. Step back from the wall when you're ready. Escape, I think they call it.
 
-[rock, dig, erase, delete, basin, drain, cup, cups, stat, hp, magic]
+[stone, boulder, slab, hard, tab, slide, indent, push]
+> needs: bought-ladder
+Don't rub out stone. It'll cost you fifty a character and your temper besides.
+
+Indent it. Put the caret on it, press Tab, and the whole line shuffles along, if there's a gap further down the line for it to shuffle into. No gap? Rub out one bit of dirt and you have one.
+
+[dirt, dig, erase, delete, basin, drain, cup, cups, stat, hp, magic]
 > hidden
 > needs: bought-ladder
 Costs you foo to rub it out, so rub out as little as you can. The basins up there are full. They only want a way down.

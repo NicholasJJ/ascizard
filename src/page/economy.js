@@ -21,8 +21,12 @@ export const ITEMS = {
 };
 
 const JAR_SIZES = [10, 30, 100, 400, 1500];
-/** Foo to erase one character of rock. */
+/** Foo to erase one character of dirt. */
 export const DIG_COST = 3;
+/** Foo to erase one character of stone: dear enough that it is slid aside instead. */
+export const STONE_COST = 50;
+/** Foo for each character of dirt or stone moved by an indent. */
+export const SLIDE_COST = 1;
 
 export class Economy {
   constructor(saved = null) {

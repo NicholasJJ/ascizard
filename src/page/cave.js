@@ -16,7 +16,10 @@
 import { COLS, COLOR } from '../config.js';
 import { STATS } from './stats.js';
 
-export const EMPTY = 0, ROCK = 1, BEDROCK = 2, FOO = 3, HOLD = 4, SOURCE = 5, SINK = 6;
+// ROCK is the soft stuff the cave is made of (dirt: cheap to erase). STONE is
+// hard: erasing it costs a great deal, so it is slid out of the way instead
+// (see slide()).
+export const EMPTY = 0, ROCK = 1, BEDROCK = 2, FOO = 3, HOLD = 4, SOURCE = 5, SINK = 6, STONE = 7;
 export const CAVE_W = COLS;
 export const CAVE_H = 80;
 export const HOLE_X = 24; // the column of the hole in the floor: the jar stands under it
@@ -26,7 +29,7 @@ export const COYOTE_TIME = 0.5;
 /** A cup's rate is its intake smoothed over about this many seconds. */
 const RATE_TIME = 8;
 
-const CH = { o: 111, dot: 46, dash: 45, bar: 124, slash: 47, back: 92, plus: 43, eq: 61, V: 86, U: 85 };
+const CH = { o: 111, dot: 46, dash: 45, bar: 124, slash: 47, back: 92, plus: 43, eq: 61, V: 86, U: 85, at: 64 };
 
 export class Cave {
   constructor(saved = null) {
@@ -49,7 +52,7 @@ export class Cave {
         const v = saved.cells.charCodeAt(i) - 48;
         // sources and bedrock are where build() put them, whatever the save says
         if (this.cells[i] === SOURCE || this.cells[i] === BEDROCK || this.cells[i] === SINK) continue;
-        this.cells[i] = v === ROCK || v === FOO ? v : EMPTY;
+        this.cells[i] = v === ROCK || v === FOO || v === STONE ? v : EMPTY;
       }
       for (const sink of this.sinks) {
         const r = saved.rates?.[sink.id];
@@ -121,7 +124,25 @@ export class Cave {
         this.sinkAt[76 * w + sx] = k;
       }
       this.sinks.push({ id: stat.id, label: stat.label, x: cx, y: 77, rate: 0, n: 0 });
+      // ...and a slab of stone between them. Dug straight down, the way to the
+      // cup meets it at x - 2; there is one character of dirt between each
+      // slab and the next.
+      set(x - 10, 68, x + 8, 68, STONE);
     });
+
+    // boulders scattered through the dirt (the same ones every time), kept
+    // clear of open space and of the two short digs that open up the basins
+    let seed = 12345;
+    const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+    const clear = (x0, y0, x1, y1) => {
+      for (let y = y0 - 1; y <= y1 + 1; y++) for (let x = x0 - 1; x <= x1 + 1; x++) if (cells[y * w + x] !== ROCK) return false;
+      return !(x1 >= 26 && x0 <= 35 && y1 >= 46 && y0 <= 58) && !(x1 >= 55 && x0 <= 69 && y1 >= 20 && y0 <= 28);
+    };
+    for (let n = 0; n < 60; n++) {
+      const bw = 2 + rnd(5), bh = 1 + rnd(2);
+      const x0 = 2 + rnd(w - 4 - bw), y0 = 2 + rnd(h - 4 - bh);
+      if (clear(x0, y0, x0 + bw - 1, y0 + bh - 1)) set(x0, y0, x0 + bw - 1, y0 + bh - 1, STONE);
+    }
   }
 
   /** Orbs a second into each cup: { maxHp, maxMagic, magicRegen }. */
@@ -195,13 +216,14 @@ export class Cave {
 
   // ---- editing ------------------------------------------------------------------
 
-  /** What a rectangle of the cave holds: { rock, foo, fixed } counts. */
+  /** What a rectangle of the cave holds: { rock, stone, foo, fixed } counts. */
   survey(x0, y0, x1, y1) {
-    const out = { rock: 0, foo: 0, fixed: 0 };
+    const out = { rock: 0, stone: 0, foo: 0, fixed: 0 };
     for (let y = Math.max(0, y0); y <= Math.min(this.h - 1, y1); y++) {
       for (let x = Math.max(0, x0); x <= Math.min(this.w - 1, x1); x++) {
         const v = this.at(x, y);
         if (v === ROCK) out.rock++;
+        else if (v === STONE) out.stone++;
         else if (v === FOO) out.foo++;
         else if (v === BEDROCK || v === SOURCE || v === SINK) out.fixed++;
       }
@@ -217,10 +239,56 @@ export class Cave {
     for (let y = Math.max(0, y0); y <= Math.min(this.h - 1, y1); y++) {
       for (let x = Math.max(0, x0); x <= Math.min(this.w - 1, x1); x++) {
         const i = y * this.w + x;
-        if (this.cells[i] !== ROCK && this.cells[i] !== FOO) continue;
+        if (this.cells[i] !== ROCK && this.cells[i] !== FOO && this.cells[i] !== STONE) continue;
         this.cells[i] = HOLD;
         this.holds.push({ i, t: COYOTE_TIME });
       }
+    }
+  }
+
+  /**
+   * Work out an indent: what Tab (dir +1) or Shift+Tab (dir -1) would do to a
+   * rectangle. As in a text editor, a space is put in where the selection
+   * starts and the rest of the line is pushed along to make room, as far as
+   * the first gap, which closes up. So a line only moves if there is a gap for
+   * it to move into, and nothing fixed in the way.
+   * @returns {{ rows: {y, s, e}[], solid: number, blocked: boolean }}
+   *   rows: on line y the cells from s up to (not including) e move one along,
+   *   into the gap at e. solid: how many characters of dirt and stone move.
+   */
+  planSlide(x0, y0, x1, y1, dir) {
+    const { w, h, cells } = this;
+    const movable = (v) => v === ROCK || v === STONE || v === FOO;
+    const plan = { rows: [], solid: 0, blocked: false };
+    [x0, x1] = [Math.max(0, x0), Math.min(w - 1, x1)];
+    for (let y = Math.max(0, y0); y <= Math.min(h - 1, y1); y++) {
+      // the first thing in the selection, coming from the side the space goes in
+      let s = dir > 0 ? x0 : x1;
+      while (s >= x0 && s <= x1 && !movable(cells[y * w + s])) s += dir;
+      if (s < x0 || s > x1) continue; // nothing on this line to move
+      let e = s, solid = 0;
+      while (e >= 0 && e < w && movable(cells[y * w + e])) {
+        if (cells[y * w + e] !== FOO) solid++;
+        e += dir;
+      }
+      const into = e >= 0 && e < w ? cells[y * w + e] : BEDROCK;
+      if (into !== EMPTY && into !== HOLD) { plan.blocked = true; continue; }
+      plan.rows.push({ y, s, e });
+      plan.solid += solid;
+    }
+    return plan;
+  }
+
+  /** Carry out a plan from planSlide(). The space left behind has the same coyote time as an erasure. */
+  slide(plan, dir) {
+    const { w, cells } = this;
+    for (const { y, s, e } of plan.rows) {
+      for (let x = e; x !== s; x -= dir) {
+        cells[y * w + x] = cells[y * w + x - dir];
+        this.dir[y * w + x] = this.dir[y * w + x - dir];
+      }
+      cells[y * w + s] = HOLD;
+      this.holds.push({ i: y * w + s, t: COYOTE_TIME });
     }
   }
 
@@ -237,6 +305,7 @@ export class Cave {
     if (v === FOO) return [CH.o, COLOR.INK];
     if (v === SOURCE) return [CH.V, COLOR.INK];
     if (v === SINK) return [CH.U, COLOR.INK];
+    if (v === STONE) return [CH.at, COLOR.INK];
     if (v === BEDROCK) return [CH.eq, COLOR.DIM];
     const open = (xx, yy) => {
       if (xx < 0 || yy < 0 || xx >= w || yy >= h) return false;
