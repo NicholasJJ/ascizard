@@ -264,6 +264,7 @@ export class Spells {
       else if (op.type === 'indent') stale = this._indent(op, tally) || stale;
       else stale = this._write(op) || stale;
     }
+    game.view.refreshShadows();
     if (tally.broke) game.say('The text is gone. Something above it is no longer held up.');
     else if (tally.loose) game.say('The line slides out from under what it was holding.');
     else if (tally.cut || tally.gone) game.say('The text is gone, and so is what it described.');
@@ -368,7 +369,7 @@ export class Spells {
     const c0 = cells[0].c, r0 = cells[0].r;
     for (const { c, r } of cells) {
       const { origin, dir } = game.view.cellRay(c, r);
-      const hit = game.world.physics.castRay(new R.Ray(origin, dir), 120, true, undefined, def.filter);
+      const hit = game.world.physics.castRay(new R.Ray(origin, dir), 800, true, undefined, def.filter); // far enough to reach a cloud
       const dist = hit ? hit.timeOfImpact : null;
       const cellW = game.view.cellWidthAt((dist ?? 14) * dir.dot(fwd));
       if (def.radius) {

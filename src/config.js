@@ -14,6 +14,7 @@ export const FOV_Y = 60;
 
 export const PALETTE = {
   paper: '#f4f1e8',
+  shade: '#d9d4c5', // paper in shadow
   ink: '#1c1b18',
   // fg palette indices used by entities / hud
   fg: ['#1c1b18', '#2a6fb0', '#b03a2a', '#a8a394', '#6b675c'],

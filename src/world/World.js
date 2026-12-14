@@ -107,7 +107,7 @@ export class World {
    *         sliceable, anchored, fill, flags, color, density, friction, linvel, angvel }
    */
   addConvex(o) {
-    const hulls = o.hulls ?? o.pieces.map(buildHull).filter(Boolean);
+    const hulls = o.hulls ?? o.pieces.map((pts) => buildHull(pts, o.fine)).filter(Boolean);
     if (!hulls.length) return null;
     const R = this.R;
     const type = o.type ?? 'fixed';
@@ -115,6 +115,7 @@ export class World {
     const desc = (type === 'fixed' ? R.RigidBodyDesc.fixed() : R.RigidBodyDesc.dynamic()).setTranslation(p.x, p.y, p.z);
     if (o.rotation) desc.setRotation(o.rotation);
     if (o.linvel) desc.setLinvel(o.linvel.x, o.linvel.y, o.linvel.z);
+    if (o.upright) desc.enabledRotations(false, true, false); // stays on its feet
     if (o.angvel) desc.setAngvel(o.angvel);
     const ent = this._register({
       kind: 'convex',
@@ -139,6 +140,9 @@ export class World {
       // Part of a bigger thing whose icon stands for all of it (a castle's
       // towers): hidden whenever that entity is drawn as its icon.
       hideWith: o.hideWith,
+      noShadow: !!o.noShadow,
+      update: o.update,
+      fine: !!o.fine, // a model with small parts (see buildHull, and AsciiView's silhouette rule)
     });
     ent.anchorY = o.anchorY ?? Math.min(...hulls.map((h) => h.minY));
     // local-space bounding box, used to measure how big the thing is on screen
@@ -193,6 +197,8 @@ export class World {
       pushable: false,
       backdrop: true,
       flags: o.flags ?? FLAG.TERRAIN | FLAG.DOTS,
+      // what the ground is made of at a point: 0 = grass, 1 = bare earth (optional)
+      surface: o.surface,
     });
     this.physics.createCollider(
       this.R.ColliderDesc.trimesh(pos, idx).setFriction(0.9).setCollisionGroups(groups(GROUP.WORLD, 0xffff)),

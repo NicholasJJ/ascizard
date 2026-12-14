@@ -121,3 +121,23 @@ export function smoothstep(a, b, x) {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 }
+
+/** An ellipsoid (an icosphere stretched along the axes). */
+export function ellipsoidPoints(rx, ry, rz, detail = 1) {
+  const pts = icoPoints(1, detail);
+  for (const p of pts) p.set(p.x * rx, p.y * ry, p.z * rz);
+  return pts;
+}
+
+/** Rotate a point cloud about one of the axes through the origin. */
+export function rotatePoints(points, axis, angle) {
+  const a = new THREE.Vector3(axis === 'x' ? 1 : 0, axis === 'y' ? 1 : 0, axis === 'z' ? 1 : 0);
+  for (const p of points) p.applyAxisAngle(a, angle);
+  return points;
+}
+
+/** Scale a point cloud about the origin. */
+export function scalePoints(points, k) {
+  for (const p of points) p.multiplyScalar(k);
+  return points;
+}

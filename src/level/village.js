@@ -7,6 +7,8 @@
 import {
   boxPoints, prismPoints, icoPoints, rockPoints, gablePoints, pyramidPoints, offsetPoints, mulberry32, fbm, smoothstep,
 } from '../world/shapes.js';
+import { FLAG, makeIcons } from '../world/World.js';
+import * as model from './models.js';
 
 /**
  * Icons, largest first. One string per text row; spaces are see-through.
@@ -42,7 +44,7 @@ const ICON = {
     ['A_n_A', '|_^_|'],
     ['M'],
   ],
-  person: [[' o ', '/|\\', '/ \\'], ['o', 'A'], ['i']],
+  person: [['  o  ', ' /|\\ ', '/ | \\', ' / \\ ', '/   \\'], [' o ', '/|\\', '/ \\'], ['o', 'A'], ['i']],
   cat: [['cat']],
   dog: [['dog']],
   hen: [['hen']],
@@ -55,12 +57,21 @@ const ICON = {
   hay: [['(=)']],
   sign: [['T']],
   rock: [['.-.'], [',']],
+  cloud: [
+    ['    .--.     ', ' .-(    ).-. ', '(___.__)____)'],
+    [' .--. ', '(____)'],
+    ['~~'],
+  ],
+  // birds flap: their icon alternates between these two sets
+  birdUp: [['\\v/'], ['v']],
+  birdDown: [['-v-'], ['-']],
 };
 
 const SQUARE = { x: 0, z: 22 };
 const CASTLE = { x: 0, z: -40, top: 9, flat: 17, foot: 34 };
 
 const yawQuat = (a) => ({ x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) });
+const makeBirdIcons = (spec) => makeIcons(spec);
 
 /** How far from the centre the valley floor reaches in a given direction. */
 function valleyRadius(ang) {
@@ -81,21 +92,32 @@ function height(x, z) {
   const R2 = R + 44 + 8 * Math.sin(ang * 4 + 0.5);
   h += smoothstep(R2, R2 + 9, r) * 24; // a second, higher band of cliffs
   const m = Math.max(0, r - R2 - 9);
-  h += m * (0.45 + 0.6 * fbm(x * 0.008 + 7, z * 0.008 - 3)); // the mountains proper
+  h += m * (0.32 + 0.45 * fbm(x * 0.008 + 7, z * 0.008 - 3)); // the mountains proper (low enough to leave some sky)
   h += (fbm(x * 0.02, z * 0.02) - 0.5) * 30 * smoothstep(0, 50, m); // ...with ridges and gullies
   h += (fbm(x * 0.05 + 2, z * 0.05) - 0.5) * 4 * smoothstep(R + 7, R + 16, r); // rough ground on the shelf
   // the road out: a notch through the southern cliffs, climbing gently
   const p = pass(x, z);
   h = h * (1 - 0.97 * p) + p * Math.max(0, z - 52) * 0.09;
+  // the valley floor rolls a little, so it isn't a featureless plane
+  h += (fbm(x * 0.035 + 3, z * 0.035 + 11) - 0.5) * 1.5 * (1 - smoothstep(R - 6, R + 2, r) * (1 - p));
   // the castle's knoll
   const dc = Math.hypot(x - CASTLE.x, z - CASTLE.z);
   return Math.max(h, CASTLE.top * (1 - smoothstep(CASTLE.flat, CASTLE.foot, dc)));
 }
 
+/** Where the ground is bare earth rather than grass: the roads, the square, the castle yard. */
+function surface(x, z) {
+  const wobble = (fbm(x * 0.2, z * 0.2, 2) - 0.5) * 1.6;
+  if (Math.hypot(x - SQUARE.x, z - SQUARE.z) < 11 + wobble) return 1;
+  if (Math.abs(x - wobble) < 2.4 && z > CASTLE.z + 11 && z < 140) return 1; // the road, castle gate to the pass
+  if (Math.abs(x - CASTLE.x) < 11.5 && Math.abs(z - CASTLE.z) < 11.5) return 1;
+  return 0;
+}
+
 export function buildVillage(world, game) {
   const rng = mulberry32(1337);
   const rand = (a, b) => a + rng() * (b - a);
-  const terrain = world.addTerrain({ name: 'the valley', size: 560, segments: 140, height });
+  const terrain = world.addTerrain({ name: 'the valley', size: 560, segments: 140, height, surface });
   const H = terrain.heightAt;
   const slope = (x, z) => Math.hypot(H(x + 1.5, z) - H(x - 1.5, z), H(x, z + 1.5) - H(x, z - 1.5)) / 3;
   const onFloor = (x, z, margin = 0) => Math.hypot(x, z) < valleyRadius(Math.atan2(z, x)) - margin;
@@ -136,10 +158,12 @@ export function buildVillage(world, game) {
     });
   };
   const loose = (name, x, z, pieces, icons, extra = {}) => world.addConvex({
-    name, type: 'dynamic', position: [x, H(x, z) + (extra.lift ?? 0.02), z], pieces, icons, iconCull: 0.2, ...extra,
+    name, type: 'dynamic', position: [x, H(x, z) + (extra.lift ?? 0.02), z], pieces, icons, iconCull: 0.2, fine: true, ...extra,
   });
-  const person = (x, z, yaw = 0) => loose('villager', x, z, [boxPoints(0.5, 1.7, 0.35, 0, 0.85, 0)], ICON.person, { rotation: yawQuat(yaw) });
-  const barrel = (x, z) => loose('barrel', x, z, [prismPoints(0.36, 0.36, 0.95, 10, 0)], ICON.barrel);
+  // living things keep their feet under them
+  const creature = (name, x, z, yaw, pieces, icons) => loose(name, x, z, pieces, icons, { rotation: yawQuat(yaw), upright: true });
+  const person = (x, z, yaw = 0) => creature('villager', x, z, yaw, model.human(rng), ICON.person);
+  const barrel = (x, z) => loose('barrel', x, z, model.barrel(), ICON.barrel);
   const crate = (x, z, y = 0) => loose('crate', x, z, [boxPoints(0.7, 0.7, 0.7, 0, 0.35, 0)], ICON.crate, { lift: y + 0.02, density: 0.6 });
   const stall = (x, z, yaw) => {
     claim(x, z, 2);
@@ -161,9 +185,9 @@ export function buildVillage(world, game) {
   claim(SQUARE.x, SQUARE.z, 11); // keep buildings off the square itself
   world.addConvex({
     name: 'well',
-    position: [SQUARE.x, 0, SQUARE.z],
+    position: [SQUARE.x, H(SQUARE.x, SQUARE.z), SQUARE.z],
     pieces: [
-      prismPoints(1.1, 1.1, 0.9, 10, 0),
+      prismPoints(1.1, 1.1, 1.3, 10, -0.4),
       boxPoints(0.16, 2.3, 0.16, -0.9, 1.15, 0),
       boxPoints(0.16, 2.3, 0.16, 0.9, 1.15, 0),
       gablePoints(2.2, 1.2, 0.8, 2.3, 0.2),
@@ -174,15 +198,10 @@ export function buildVillage(world, game) {
   for (const [dx, dz] of [[-4.4, -4.6], [-4.0, -3.7], [7.6, -4.2], [3.8, 7.6], [-7.6, 6.2], [8.2, 6.6]]) barrel(SQUARE.x + dx, SQUARE.z + dz);
   for (const [dx, dz, y] of [[4.3, -5.6, 0], [5.0, -6.0, 0], [4.6, -5.8, 0.72], [-8.4, 2.4, 0], [0.4, 9.4, 0]]) crate(SQUARE.x + dx, SQUARE.z + dz, y);
   for (const [dx, dz, yaw] of [[-5.2, -2.6, 0.3], [5.2, -3.4, -0.4], [-1.5, 2.2, 1], [1.2, 3.1, -2], [-6.2, 5.6, 1.6], [3.2, 6.2, 0], [0.5, -6.5, 3]]) person(SQUARE.x + dx, SQUARE.z + dz, yaw);
-  loose('cat', SQUARE.x + 1.6, SQUARE.z - 0.6, [boxPoints(0.2, 0.28, 0.5, 0, 0.14, 0)], ICON.cat);
-  loose('dog', SQUARE.x - 3.2, SQUARE.z + 7.4, [boxPoints(0.26, 0.5, 0.8, 0, 0.25, 0)], ICON.dog);
-  for (const [dx, dz] of [[9.5, 0.5], [10.2, 1.4], [9.2, 2.2], [10.8, 0.2]]) loose('hen', SQUARE.x + dx, SQUARE.z + dz, [boxPoints(0.2, 0.3, 0.3, 0, 0.15, 0)], ICON.hen);
-  loose('cart', SQUARE.x - 2.5, SQUARE.z + 13, [
-    boxPoints(1.4, 0.5, 2.4, 0, 0.9, 0),
-    boxPoints(0.16, 0.9, 0.9, -0.72, 0.45, 0.5),
-    boxPoints(0.16, 0.9, 0.9, 0.72, 0.45, 0.5),
-    boxPoints(0.1, 0.1, 1.4, 0, 0.7, -1.8),
-  ], ICON.cart, { rotation: yawQuat(0.4) });
+  creature('cat', SQUARE.x + 1.6, SQUARE.z - 0.6, 2.2, model.cat(), ICON.cat);
+  creature('dog', SQUARE.x - 3.2, SQUARE.z + 7.4, -0.8, model.dog(), ICON.dog);
+  for (const [dx, dz, yaw] of [[9.5, 0.5, 0.3], [10.2, 1.4, 2], [9.2, 2.2, -1.2], [10.8, 0.2, 3.6]]) creature('hen', SQUARE.x + dx, SQUARE.z + dz, yaw, model.hen(), ICON.hen);
+  loose('cart', SQUARE.x - 2.5, SQUARE.z + 13, model.cart(), ICON.cart, { rotation: yawQuat(0.4) });
 
   // ---- houses in two rough rings around the square, a chapel among them --------
 
@@ -197,7 +216,7 @@ export function buildVillage(world, game) {
   claim(chapelAt[0], chapelAt[1], 9);
   world.addConvex({
     name: 'chapel',
-    position: [chapelAt[0], 0, chapelAt[1]],
+    position: [chapelAt[0], H(chapelAt[0], chapelAt[1]), chapelAt[1]],
     rotation: yawQuat(0.12),
     pieces: [
       boxPoints(7, 6.5, 12, 0, 2.75, 0),
@@ -227,10 +246,12 @@ export function buildVillage(world, game) {
   const fence = (x0, z0, x1, z1) => {
     const len = Math.hypot(x1 - x0, z1 - z0), along = Math.abs(x1 - x0) > Math.abs(z1 - z0);
     const pieces = [0.5, 0.95].map((y) => (along ? boxPoints(len, 0.1, 0.08, 0, y, 0) : boxPoints(0.08, 0.1, len, 0, y, 0)));
+    // posts are long enough to reach the ground where it dips
     for (let t = 0; t <= len + 0.01; t += len / Math.round(len / 2.4)) {
-      pieces.push(along ? boxPoints(0.14, 1.15, 0.14, t - len / 2, 0.57, 0) : boxPoints(0.14, 1.15, 0.14, 0, 0.57, t - len / 2));
+      pieces.push(along ? boxPoints(0.14, 1.9, 0.14, t - len / 2, 0.2, 0) : boxPoints(0.14, 1.9, 0.14, 0, 0.2, t - len / 2));
     }
-    world.addConvex({ name: 'fence', position: [(x0 + x1) / 2, 0, (z0 + z1) / 2], pieces });
+    const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
+    world.addConvex({ name: 'fence', position: [mx, H(mx, mz), mz], pieces });
   };
   const P = { x0: 34, z0: 6, x1: 48, z1: 20 };
   claim((P.x0 + P.x1) / 2, (P.z0 + P.z1) / 2, 11);
@@ -239,7 +260,7 @@ export function buildVillage(world, game) {
   fence(P.x1, P.z0, P.x1, P.z1);
   fence(P.x0, P.z0, P.x0, P.z0 + 9); // a gap by the corner for a gate
   for (const [x, z, yaw] of [[38, 10, 0.4], [43, 13, 2.1], [40, 16.5, -1], [45, 9, 1.2], [37.5, 15, 0]]) {
-    loose('sheep', x, z, [boxPoints(0.45, 0.7, 0.95, 0, 0.35, 0)], ICON.ewe, { rotation: yawQuat(yaw) });
+    creature('sheep', x, z, yaw, model.sheep(), ICON.ewe);
   }
 
   // ---- the castle ------------------------------------------------------------------
@@ -323,6 +344,53 @@ export function buildVillage(world, game) {
     const s = rand(0.6, 1.7);
     world.addConvex({ name: 'boulder', position: [x, H(x, z) - 0.1, z], pieces: [rockPoints(rng, s, s * 0.7, s * 0.9)], icons: ICON.rock });
     n++;
+  }
+
+  // ---- the sky: drifting clouds, and birds circling over the valley -----------------
+
+  // most of the clouds ride above the far peaks, where they show from the valley; a few pass overhead
+  for (let i = 0; i < 14; i++) {
+    const wind = rand(2, 4);
+    const far = i < 10, ang = rand(0, Math.PI * 2), dist = far ? rand(380, 680) : rand(60, 300);
+    world.addConvex({
+      name: 'cloud',
+      position: [Math.cos(ang) * dist, far ? rand(240, 330) : rand(300, 380), Math.sin(ang) * dist],
+      pieces: model.cloud(rng),
+      anchored: false, // a cut-off piece of cloud stays where it is
+      flags: FLAG.FLAT, // just its silhouette
+      icons: ICON.cloud,
+      noShadow: true,
+      update(ent, dt, w) {
+        const t = ent.body.translation();
+        ent.body.setTranslation({ x: t.x > 720 ? t.x - 1440 : t.x + wind * dt, y: t.y, z: t.z }, false);
+        w._syncOne(ent);
+      },
+    });
+  }
+  const up = makeBirdIcons(ICON.birdUp), down = makeBirdIcons(ICON.birdDown);
+  for (const flock of [{ x: 8, z: 14, r: 34, y: 46, n: 5 }, { x: -40, z: -30, r: 52, y: 70, n: 4 }]) {
+    for (let i = 0; i < flock.n; i++) {
+      const radius = flock.r + rand(-9, 9), alt = flock.y + rand(-7, 7), speed = rand(8, 11), beat = rand(0.28, 0.4);
+      let a = rand(0, Math.PI * 2), clock = rand(0, 1);
+      world.addConvex({
+        name: 'bird',
+        position: [flock.x, alt, flock.z],
+        pieces: model.bird(),
+        fine: true,
+        anchored: false,
+        icons: ICON.birdUp,
+        iconCull: 0.05,
+        noShadow: true,
+        update(ent, dt, w) {
+          a += (speed / radius) * dt;
+          clock += dt;
+          ent.body.setTranslation({ x: flock.x + Math.cos(a) * radius, y: alt + Math.sin(a * 2) * 3, z: flock.z + Math.sin(a) * radius }, false);
+          ent.body.setRotation(yawQuat(-a), false); // nose along the circle
+          if (ent.icons) ent.icons = Math.floor(clock / beat) % 2 ? down : up;
+          w._syncOne(ent);
+        },
+      });
+    }
   }
 
   // every glyph is available here: this scene is for looking at, not for finding things

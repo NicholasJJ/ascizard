@@ -15,6 +15,7 @@
 // "what world ray / frustum does this cell correspond to?".
 import * as THREE from 'three';
 import { FLAG } from '../world/World.js';
+import { fbm, smoothstep } from '../world/shapes.js';
 import { COLOR } from '../config.js';
 
 const NORMAL_EDGE = 0.36; // squared xy-normal difference that counts as a crease (~35 deg)
@@ -30,12 +31,51 @@ const HATCH_SPACING = 3; // metres between cliff hatch marks up close; doubles w
 const HATCH_NEAR = 45;
 const HATCH_DENSITY = 0.3;
 const HATCH_CHARS = [124, 58, 39, 124]; // | : '
+
+/**
+ * Ways of texturing the ground, to compare:
+ *   dots     - a sparse lattice of dots near the viewer
+ *   grass    - sparse tufts, thicker in lush patches, none on bare earth
+ *   contours - lines of equal height, in a lighter grey
+ *   full     - every ground cell gets a character for what it is made of
+ * Cliffs keep their hatching in the first two.
+ */
+export const GROUND_MODES = ['dots', 'grass', 'contours', 'full'];
+const GRASS_SPACING = 1; // metres between possible tufts up close
+const GRASS_CHARS = [44, 39, 34, 96]; // , ' " `
+const CONTOUR_BASE = 0.25; // finest spacing between contour lines, metres; coarser ones double it
+const CONTOUR_GAP = 3; // aim for about this many cells between neighbouring lines
+const TEX_SPACING = 0.5;
+// per material: the base character, then the ones sprinkled among it
+const TEX_LUSH = [34, 39, 44, 59, 96]; // " then ' , ; `
+const TEX_MEADOW = [44, 46, 39, 32, 96]; // , then . ' ` and gaps
+const TEX_EARTH = [46, 32, 58, 32, 44]; // . then : , and gaps
+const TEX_ROCK = [58, 124, 47, 92, 33, 39]; // : then | / backslash ! '
+const TEX_VARIETY = 35; // percent of cells that get a sprinkled character
+
+// Shadows: a depth map rendered from the sun, covering a square around the viewer.
+const SHADOW_SIZE = 640; // texels across
+const SHADOW_SPAN = 260; // metres from the viewer to the edge of the map
+const SHADOW_BIAS = 0.5;
+// Rendering the map is the expensive part, and it stays valid while the viewer
+// is anywhere near its centre, so it is only redone now and then.
+const SHADOW_MAX_AGE = 240; // frames
+const SHADOW_MAX_DRIFT = 60; // metres the viewer may walk from the map's centre
+
+function hash4(a, b, c, d) {
+  let h = Math.imul(a, 374761393) ^ Math.imul(b, 668265263) ^ Math.imul(c, 2147483647) ^ Math.imul(d + 1, 1274126177);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (h ^ (h >>> 16)) >>> 0;
+}
 // Icons. `q` below is how big a thing is on screen relative to its icon
 // (1 = it just fits; smaller = the icon is bigger than the thing).
 const ICON_ON = 1; // drawn as an icon once q drops below this...
 const ICON_OFF = 1.15; // ...and as itself again once q climbs back over this
 const ICON_STEP = 0.6; // step down to the next smaller icon below this
 const ICON_CULL = 0.3; // below this even the smallest icon is too much: draw nothing
+// A model with many small parts (a person, a hen) is a tangle of inner lines
+// when it is only a few cells tall, so below this many rows only its outline is drawn.
+const SILHOUETTE_ROWS = 12;
 
 const CH = {
   SPACE: 32, PIPE: 124, DASH: 45, UNDER: 95, SLASH: 47, BACK: 92, PLUS: 43, DOT: 46, TICK: 39, COMMA: 44, EQUALS: 61, LBRACKET: 91, RBRACKET: 93,
@@ -81,6 +121,18 @@ export class AsciiView {
     this.underId = new Int32Array(cols * rows);
     this.underChar = new Uint16Array(cols * rows);
     this.underDepth = new Float32Array(cols * rows);
+    this.ground = 'dots'; // one of GROUND_MODES
+    this.shadows = false;
+    this.sun = new THREE.Vector3(0.35, 0.8, 0.5).normalize(); // direction towards the sun: high in the south-east
+    this._shadowAt = new THREE.Vector3();
+    this.lightCam = new THREE.OrthographicCamera(-SHADOW_SPAN, SHADOW_SPAN, SHADOW_SPAN, -SHADOW_SPAN, 10, 1600);
+    this.lightCam.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(this.sun, new THREE.Vector3(), new THREE.Vector3(0, 1, 0)));
+    this.shadowTarget = null; // made the first time shadows are switched on
+    this.shadowBuf = null;
+    this._lightView = new THREE.Matrix4();
+    this._shadowAge = 0;
+    this._heights = new Float64Array((ssx + 1) * (ssy + 1));
+    this._steepMap = new Uint8Array(this.W * this.H);
     this.cellFar = new Float32Array(cols * rows); // depth of the farthest thing visible in each cell
     // Icons drawn this frame: which entity's icon is in each cell, and where each
     // iconified entity's icon and real silhouette are (see iconRegion()).
@@ -111,6 +163,10 @@ export class AsciiView {
     this.camera.updateMatrixWorld();
     const m = this.camera.matrixWorld.elements;
     this._upx = m[1]; this._upy = m[5]; this._upz = m[9]; // world "up" in view space
+    if (this.shadows && (this._shadowAge++ % SHADOW_MAX_AGE === 0 || this._shadowAt.distanceTo(this.camera.position) > SHADOW_MAX_DRIFT)) {
+      this._shadowAge = 1;
+      this._updateShadows();
+    }
     this._chooseIcons();
     gl.setRenderTarget(this.target);
     gl.clear();
@@ -118,8 +174,77 @@ export class AsciiView {
     gl.readRenderTargetPixels(this.target, 0, 0, this.W, this.H, this.buf);
     gl.setRenderTarget(null);
     this._ext = null;
+    this._findSteep();
     this._analyze();
     this._drawIcons();
+  }
+
+  /** Ask for the shadow map to be redone on the next frame (the world has changed). */
+  refreshShadows() {
+    this._shadowAge = 0;
+  }
+
+  /** Render the scene's depth as seen from the sun. */
+  _updateShadows() {
+    const gl = this.gl;
+    const N = SHADOW_SIZE;
+    if (!this.shadowTarget) {
+      this.shadowTarget = new THREE.WebGLRenderTarget(N, N, {
+        type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true,
+      });
+      this.shadowBuf = new Float32Array(N * N * 4);
+    }
+    // Keep the map centred on the viewer, moving it a whole texel at a time so
+    // that shadow edges don't crawl as you walk.
+    const cam = this.lightCam;
+    this._shadowAt.copy(this.camera.position);
+    const texel = (2 * SHADOW_SPAN) / N;
+    const inv = this._q ??= new THREE.Quaternion();
+    inv.copy(cam.quaternion).invert();
+    const p = this._v.copy(this.camera.position).applyQuaternion(inv);
+    p.set(Math.round(p.x / texel) * texel, Math.round(p.y / texel) * texel, p.z + 800);
+    cam.position.copy(p.applyQuaternion(cam.quaternion));
+    cam.updateMatrixWorld();
+    this._lightView.copy(cam.matrixWorldInverse);
+    // everything casts a shadow, including things currently drawn as icons
+    const changed = [];
+    for (const ent of this.world.entities.values()) {
+      const want = !ent.noShadow;
+      if (ent.group.visible !== want) { changed.push(ent); ent.group.visible = want; }
+    }
+    gl.setRenderTarget(this.shadowTarget);
+    gl.clear();
+    gl.render(this.world.scene, cam);
+    gl.readRenderTargetPixels(this.shadowTarget, 0, 0, N, N, this.shadowBuf);
+    gl.setRenderTarget(null);
+    for (const ent of changed) ent.group.visible = !ent.group.visible;
+  }
+
+  /** Is the surface seen at the centre of a cell (sub-pixel at buffer offset `o`) out of the sun? */
+  _shadowed(cx, cy, o) {
+    const buf = this.buf;
+    const d = buf[o + 3];
+    if (!d || !this.shadowBuf) return false;
+    const p = this._cellWorld(cx, cy, d);
+    let px = p.x, py = p.y, pz = p.z;
+    if (!(this.world.flags[buf[o]] & FLAG.FLAT)) {
+      // surfaces facing away from the sun are in shade whatever is in the way
+      const nx = buf[o + 1], ny = buf[o + 2], nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+      const m = this.camera.matrixWorld.elements;
+      const wx = m[0] * nx + m[4] * ny + m[8] * nz, wy = m[1] * nx + m[5] * ny + m[9] * nz, wz = m[2] * nx + m[6] * ny + m[10] * nz;
+      if (wx * this.sun.x + wy * this.sun.y + wz * this.sun.z < 0.03) return true;
+      // step off the surface so it doesn't shadow itself
+      px += wx * 0.9; py += wy * 0.9; pz += wz * 0.9;
+    }
+    const L = this._lightView.elements;
+    const lx = L[0] * px + L[4] * py + L[8] * pz + L[12];
+    const ly = L[1] * px + L[5] * py + L[9] * pz + L[13];
+    const lz = L[2] * px + L[6] * py + L[10] * pz + L[14];
+    const N = SHADOW_SIZE;
+    const u = Math.floor((lx / SHADOW_SPAN * 0.5 + 0.5) * N), v = Math.floor((ly / SHADOW_SPAN * 0.5 + 0.5) * N);
+    if (u < 0 || v < 0 || u >= N || v >= N) return false;
+    const nearest = this.shadowBuf[(v * N + u) * 4 + 3];
+    return nearest > 0 && -lz > nearest + SHADOW_BIAS;
   }
 
   /**
@@ -153,8 +278,9 @@ export class AsciiView {
         if (cy < y0) y0 = cy;
         if (cy > y1) y1 = cy;
       }
-      if (!ok) { ent.group.visible = true; ent._asIcon = false; continue; }
+      if (!ok) { ent.group.visible = true; ent._asIcon = false; this._setFlat(ent, false); continue; }
       const w = x1 - x0, h = y1 - y0;
+      if (ent.fine) this._setFlat(ent, h < SILHOUETTE_ROWS);
       const q0 = Math.min(h / icons[0].h, w / icons[0].w);
       if (q0 >= (ent._asIcon ? ICON_OFF : ICON_ON)) { ent.group.visible = true; ent._asIcon = false; continue; }
       ent.group.visible = false;
@@ -169,6 +295,15 @@ export class AsciiView {
     for (const ent of this.world.entities.values()) {
       if (ent.hideWith) ent.group.visible = !(ent.hideWith._asIcon && !ent.hideWith.removed);
     }
+  }
+
+  /** Switch an entity between full detail and silhouette-only (no inner lines). */
+  _setFlat(ent, flat) {
+    if (!ent.fine || !!ent._flat === flat) return;
+    ent._flat = flat;
+    ent.material.uniforms.uFlat.value = flat ? 1 : 0;
+    const flags = this.world.flags;
+    flags[ent.id] = flat ? flags[ent.id] | FLAG.FLAT : ent.flags;
   }
 
   /** Write this frame's icons into the text, far ones first, hidden where something nearer covers them. */
@@ -275,10 +410,22 @@ export class AsciiView {
     return this._break(o, o2);
   }
 
-  /** Is the surface at this sub-pixel steep (its world normal far from vertical)? */
+  /** Is the surface at this sub-pixel steep terrain (its world normal far from vertical)? */
   _steep(o) {
-    const nx = this.buf[o + 1], ny = this.buf[o + 2];
-    return this._upx * nx + this._upy * ny + this._upz * Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny)) < STEEP;
+    return this._steepMap[o >> 2] === 1;
+  }
+
+  /** Work out _steep() for every sub-pixel once per frame; the outline tests ask it several times each. */
+  _findSteep() {
+    const { buf, _upx: ux, _upy: uy, _upz: uz } = this;
+    const flags = this.world.flags;
+    const map = this._steepMap;
+    for (let i = 0, o = 0; i < map.length; i++, o += 4) {
+      if (flags[buf[o]] & FLAG.TERRAIN) {
+        const nx = buf[o + 1], ny = buf[o + 2];
+        map[i] = ux * nx + uy * ny + uz * Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny)) < STEEP ? 1 : 0;
+      } else map[i] = 0;
+    }
   }
 
   /**
@@ -393,7 +540,7 @@ export class AsciiView {
 
   _analyze() {
     const { cols, rows, ssx, ssy, W, H, buf, owner } = this;
-    const { chars, fg } = this.screen;
+    const { chars, fg, shade } = this.screen;
     const stride = this.screen.cols;
     const { flags, fill, color } = this.world;
     const ids = this._ids, cnt = this._cnt, dep = this._dep;
@@ -405,6 +552,9 @@ export class AsciiView {
         const s = this._scan(cx, cy, -1);
         const nIds = this._nIds;
         this.cellFar[cell] = this._farthest;
+        // the sub-pixel in the middle of the cell stands for it where one sample will do
+        const mid = ((H - 1 - (cy * ssy + (ssy >> 1))) * W + cx * ssx + (ssx >> 1)) * 4;
+        shade[cy * stride + cx] = this.shadows && this._shadowed(cx, cy, mid) ? 1 : 0;
 
         let best = 0;
         for (let k = 1; k < nIds; k++) if (cnt[k] > cnt[best]) best = k;
@@ -449,18 +599,18 @@ export class AsciiView {
             col = color[own];
             who = own;
             far = dep[best];
-            if (ch === CH.SPACE && flags[own] & (FLAG.DOTS | FLAG.TERRAIN)) {
-              // texture: a few marks tied to places in the world, so the ground reads as ground when you move
-              const o = ((H - 1 - (cy * ssy + (ssy >> 1))) * W + cx * ssx + (ssx >> 1)) * 4;
-              if (buf[o] === own) {
-                if (flags[own] & FLAG.TERRAIN && this._steep(o)) {
-                  const mark = this._hatch(cx, cy, buf[o + 3]);
-                  if (mark) { ch = mark; col = COLOR.SOFT; }
-                } else if (flags[own] & FLAG.DOTS && this._dot(cx, cy, buf[o + 3])) {
-                  ch = CH.DOT;
-                  col = COLOR.DIM;
-                }
-              }
+            if (ch === CH.SPACE && flags[own] & (FLAG.DOTS | FLAG.TERRAIN) && buf[mid] === own) {
+              // ground texture: marks tied to places in the world, so the ground reads as ground when you move
+              const d = buf[mid + 3];
+              const steep = !!(flags[own] & FLAG.TERRAIN) && this._steep(mid);
+              let mark = 0;
+              col = COLOR.DIM;
+              if (this.ground === 'contours') mark = this._contour(cx, cy, own, d);
+              else if (this.ground === 'full') mark = this._texture(cx, cy, d, own, steep);
+              else if (steep) { mark = this._hatch(cx, cy, d); col = COLOR.SOFT; }
+              else if (this.ground === 'grass') mark = this._grass(cx, cy, d, own);
+              else if (flags[own] & FLAG.DOTS && this._dot(cx, cy, d)) mark = CH.DOT;
+              if (mark && mark !== CH.SPACE) ch = mark;
             }
           }
         }
@@ -520,6 +670,121 @@ export class AsciiView {
     if (h / 4294967296 > HATCH_DENSITY) return 0;
     if (!this._inCell(gx * s, gy * s, gz * s, cx, cy)) return 0;
     return HATCH_CHARS[h & 3];
+  }
+
+  /** What the ground is made of at a point: 0 = grass, 1 = bare earth. */
+  _surface(own, x, z) {
+    if (own !== this._surfId) {
+      this._surfId = own;
+      this._surfFn = this.world.get(own)?.surface ?? null;
+    }
+    return this._surfFn ? this._surfFn(x, z) : 0;
+  }
+
+  /**
+   * How coarse a world lattice has to be at a given distance for its cells to
+   * be about `k` screen cells big on level ground (a cell's footprint on the
+   * ground grows roughly with distance^1.5 at eye height).
+   */
+  _octave(d, near) {
+    return Math.max(0, Math.round(1.5 * Math.log2(d / near)));
+  }
+
+  /** Sparse grass: tufts on a world lattice, thick in lush patches, absent from bare earth. */
+  _grass(cx, cy, d, own) {
+    if (d <= 0) return 0;
+    const octave = this._octave(d, 24);
+    const s = GRASS_SPACING * 2 ** octave;
+    const p = this._cellWorld(cx, cy, d);
+    const py = p.y;
+    const gx = Math.round(p.x / s), gz = Math.round(p.z / s);
+    const h = hash4(gx, gz, octave, 17);
+    const lush = fbm(gx * s * 0.035 + 40, gz * s * 0.035 - 12, 2);
+    if ((h >>> 8) / 16777216 > 0.22 + 0.6 * smoothstep(0.35, 0.7, lush)) return 0;
+    if (this._surface(own, gx * s, gz * s) === 1) return 0;
+    if (!this._inCell(gx * s, py, gz * s, cx, cy)) return 0;
+    return GRASS_CHARS[h & 3];
+  }
+
+  /**
+   * Full texture: every ground cell shows a character for what the ground
+   * there is made of. Mostly one steady character per material (so it doesn't
+   * shimmer as you move), with other marks sprinkled in on a world lattice.
+   */
+  _texture(cx, cy, d, own, steep) {
+    if (d <= 0) return 0;
+    const octave = this._octave(d, 8);
+    const s = TEX_SPACING * 2 ** octave;
+    const p = this._cellWorld(cx, cy, d);
+    const gx = Math.floor(p.x / s), gy = Math.floor(p.y / s), gz = Math.floor(p.z / s);
+    const h = steep ? hash4(gx, gy, gz, octave) : hash4(gx, gz, octave, 5);
+    const set = steep ? TEX_ROCK
+      : this._surface(own, p.x, p.z) === 1 ? TEX_EARTH
+        : fbm(p.x * 0.035 + 40, p.z * 0.035 - 12, 2) > 0.5 ? TEX_LUSH : TEX_MEADOW;
+    return (h >>> 8) % 100 < TEX_VARIETY ? set[1 + ((h & 7) % (set.length - 1))] : set[0];
+  }
+
+  /**
+   * Contour lines: the line character for the boundaries between height bands
+   * of the ground inside a cell (0 if none pass through). The spacing between
+   * lines adapts to how much height the cell spans, so steep or distant slopes
+   * get fewer, coarser lines instead of turning solid; every coarser set of
+   * lines is a subset of the finer ones, so lines stay continuous.
+   */
+  _contour(cx, cy, own, d) {
+    if (d <= 0) return 0;
+    const { ssx, ssy, W, H, buf, tx, ty } = this;
+    const m = this.camera.matrixWorld.elements;
+    // height of each sub-pixel in the cell, plus one extra column and row so
+    // lines carry on across the cell's right and bottom edges (NaN = not this ground)
+    const ys = this._heights;
+    let lo = Infinity, hi = -Infinity;
+    for (let j = 0; j <= ssy; j++) {
+      const py = cy * ssy + j;
+      for (let i = 0; i <= ssx; i++) {
+        const px = cx * ssx + i;
+        let y = NaN;
+        if (px < W && py < H) {
+          const o = ((H - 1 - py) * W + px) * 4;
+          if (buf[o] === own) {
+            const rx = ((px + 0.5) / W * 2 - 1) * tx, ry = (1 - (py + 0.5) / H * 2) * ty;
+            y = (m[1] * rx + m[5] * ry - m[9]) * buf[o + 3] + m[13];
+            if (y < lo) lo = y;
+            if (y > hi) hi = y;
+          }
+        }
+        ys[j * (ssx + 1) + i] = y;
+      }
+    }
+    if (!(hi > lo)) return 0;
+    const interval = CONTOUR_BASE * 2 ** Math.max(0, Math.ceil(Math.log2((CONTOUR_GAP * (hi - lo)) / CONTOUR_BASE)));
+    const inv = 1 / interval;
+    const band = (y) => Math.floor((y - CONTOUR_BASE / 2) * inv);
+    let n = 0, nV = 0, nH = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    for (let j = 0; j < ssy; j++) {
+      for (let i = 0; i < ssx; i++) {
+        const y0 = ys[j * (ssx + 1) + i];
+        if (y0 !== y0) continue;
+        const b = band(y0);
+        const right = ys[j * (ssx + 1) + i + 1], below = ys[(j + 1) * (ssx + 1) + i];
+        if (right === right && band(right) !== b) {
+          const x = i + 1, y = j + 0.5;
+          n++; nV++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+        }
+        if (below === below && band(below) !== b) {
+          const x = i + 0.5, y = j + 1;
+          n++; nH++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+        }
+      }
+    }
+    if (n < 2) return 0;
+    if (nH === 0) return CH.PIPE;
+    const mx = sx / n, my = sy / n;
+    if (nV === 0) return my > ssy * 0.6 ? CH.UNDER : CH.DASH;
+    const deg = (0.5 * Math.atan2(2 * (sxy / n - mx * my), sxx / n - mx * mx - (syy / n - my * my)) * 180) / Math.PI;
+    if (Math.abs(deg) < 27) return my > ssy * 0.6 ? CH.UNDER : CH.DASH;
+    if (Math.abs(deg) > 68) return CH.PIPE;
+    return deg > 0 ? CH.BACK : CH.SLASH;
   }
 
   // ---- questions spells ask about the screen ------------------------------

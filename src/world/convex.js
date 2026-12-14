@@ -20,7 +20,7 @@ const _f = new THREE.Vector3();
  * Returns { points, geometry, planes, volume, minY, center } or null if the
  * result is degenerate (too small / too thin to be worth keeping).
  */
-export function buildHull(input) {
+export function buildHull(input, fine = false) {
   if (!input || input.length < 4) return null;
   let geometry;
   try {
@@ -101,7 +101,9 @@ export function buildHull(input) {
   }
   for (const p of points) minY = Math.min(minY, p.y);
 
-  if (volume < MIN_VOLUME || thickness < MIN_THICKNESS || points.length < 4) {
+  // `fine` is for authored models with small parts (a hen's legs); pieces made by
+  // cutting use the normal limits, so slivers still vanish
+  if (volume < (fine ? 2e-6 : MIN_VOLUME) || thickness < (fine ? 0.004 : MIN_THICKNESS) || points.length < 4) {
     geometry.dispose();
     return null;
   }

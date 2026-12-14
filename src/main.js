@@ -2,7 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { COLS, ROWS, VIEW_ROWS, SSX, SSY, FOV_Y, COLOR } from './config.js';
 import { AsciiScreen } from './ascii/AsciiScreen.js';
-import { AsciiView } from './ascii/AsciiView.js';
+import { AsciiView, GROUND_MODES } from './ascii/AsciiView.js';
 import { World } from './world/World.js';
 import { Player } from './player/Player.js';
 import { Editor } from './edit/Editor.js';
@@ -39,6 +39,10 @@ class Game {
     this.world.physics.timestep = STEP;
     this.camera = new THREE.PerspectiveCamera(FOV_Y, COLS / (2 * VIEW_ROWS), 0.1, 900);
     this.view = new AsciiView(this.screen, this.world, this.camera, { cols: COLS, rows: VIEW_ROWS, ssx: SSX, ssy: SSY });
+    // look-and-feel options being compared; remembered between visits
+    const saved = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+    if (GROUND_MODES.includes(saved('ascizard.ground'))) this.view.ground = saved('ascizard.ground');
+    this.view.shadows = saved('ascizard.shadows') === 'on';
     this.spells = new Spells(this);
     this.editor = new Editor(this);
     const scene = new URLSearchParams(location.search).get('scene');
@@ -78,6 +82,22 @@ class Game {
     }
   }
 
+  /** G: step through the ground styles. H: sun shadows on / off. */
+  cycleGround() {
+    const v = this.view;
+    v.ground = GROUND_MODES[(GROUND_MODES.indexOf(v.ground) + 1) % GROUND_MODES.length];
+    try { localStorage.setItem('ascizard.ground', v.ground); } catch { /* private mode */ }
+    this.say(`Ground: ${v.ground}.`, 2.5);
+  }
+
+  toggleShadows() {
+    const v = this.view;
+    v.shadows = !v.shadows;
+    v._shadowAge = 0;
+    try { localStorage.setItem('ascizard.shadows', v.shadows ? 'on' : 'off'); } catch { /* private mode */ }
+    this.say(`Shadows ${v.shadows ? 'on' : 'off'}.`, 2.5);
+  }
+
   lockPointer() {
     try {
       const p = this.canvas.requestPointerLock();
@@ -100,6 +120,8 @@ class Game {
         e.preventDefault();
         return;
       }
+      if (e.code === 'KeyG') this.cycleGround();
+      if (e.code === 'KeyH') this.toggleShadows();
       this.keys.add(e.code);
       if (e.code === 'Space' || e.code === 'Tab' || e.code.startsWith('Arrow')) e.preventDefault();
     });
@@ -178,7 +200,7 @@ class Game {
     s.write(0, top, '='.repeat(COLS), COLOR.SOFT);
 
     const glyphs = this.glyphs.size ? [...this.glyphs].join(' ') : '(none yet)';
-    let status = ` [${this.mode.toUpperCase()}]  glyphs: ${glyphs}   wounds: ${this.wounds}`;
+    let status = ` [${this.mode.toUpperCase()}]  glyphs: ${glyphs}   wounds: ${this.wounds}   ground: ${this.view.ground}   shadows: ${this.view.shadows ? 'on' : 'off'}`;
     if (this.mode === 'edit') {
       const { c, r } = this.editor.caret;
       const ent = this.world.get(this.view.owner[r * COLS + c]);
@@ -191,7 +213,7 @@ class Game {
     if (this.msgT > 0) s.write(1, top + 2, `> ${this.msg}`.slice(0, COLS - 2));
     else {
       const help = this.mode === 'walk'
-        ? 'WASD move (Shift run) | mouse (click to capture) or arrows look | Space jump | E edit the text'
+        ? 'WASD move (Shift run) | mouse/arrows look | Space jump | E edit the text | G ground style | H shadows'
         : 'click/drag or arrows (+Shift) select | Del erase | Tab / Shift+Tab indent | type a glyph | Esc walk';
       s.write(1, top + 2, help, COLOR.SOFT);
     }

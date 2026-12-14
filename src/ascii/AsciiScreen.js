@@ -14,6 +14,7 @@ export class AsciiScreen {
     this.chars = new Uint16Array(cols * rows).fill(32);
     this.fg = new Uint8Array(cols * rows);
     this.inv = new Uint8Array(cols * rows); // 1 = inverse video (selection / caret)
+    this.shade = new Uint8Array(cols * rows); // 1 = the paper is darkened here (shadow)
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -49,6 +50,7 @@ export class AsciiScreen {
     this.chars.fill(32, a, b);
     this.fg.fill(0, a, b);
     this.inv.fill(0, a, b);
+    this.shade.fill(0, a, b);
   }
 
   write(c, r, text, color = 0) {
@@ -70,7 +72,7 @@ export class AsciiScreen {
   }
 
   draw() {
-    const { ctx, cols, rows, cellW, cellH, chars, fg, inv } = this;
+    const { ctx, cols, rows, cellW, cellH, chars, fg, inv, shade } = this;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = PALETTE.paper;
     ctx.fillRect(0, 0, cellW * cols, cellH * rows);
@@ -81,6 +83,15 @@ export class AsciiScreen {
     const line = new Array(nColors);
     for (let r = 0; r < rows; r++) {
       const base = r * cols;
+      // shaded paper
+      ctx.fillStyle = PALETTE.shade;
+      for (let c = 0; c < cols; c++) {
+        if (!shade[base + c]) continue;
+        let e = c;
+        while (e + 1 < cols && shade[base + e + 1]) e++;
+        ctx.fillRect(c * cellW, r * cellH, (e - c + 1) * cellW + 0.5, cellH + 0.5);
+        c = e;
+      }
       // inverse-video background runs
       ctx.fillStyle = PALETTE.ink;
       for (let c = 0; c < cols; c++) {
