@@ -217,13 +217,17 @@ export class Dialogue {
     const topic = matchTopic(this._available(script), text) ?? script.fallback;
     const n = heard.get(topic) ?? 0;
     heard.set(topic, n + 1);
+    let lines;
     if (topic !== script.fallback) {
       this.game.flags.add(`${script.id}.${topic.keywords[0]}`);
       for (const f of topic.sets) this.game.flags.add(f);
       // later answers stick on the last one; the fallback goes round and round
-      return topic.responses[Math.min(n, topic.responses.length - 1)];
+      lines = topic.responses[Math.min(n, topic.responses.length - 1)];
+    } else {
+      lines = topic.responses[n % topic.responses.length];
     }
-    return topic.responses[n % topic.responses.length];
+    // someone who does more than talk (a shopkeeper) can change what is said: see page/Home.js
+    return ent.respond?.(topic, lines, text) ?? lines;
   }
 
   // ---- keyword hints ------------------------------------------------------------

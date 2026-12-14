@@ -1,9 +1,9 @@
-# The peddler, on the other side of the wall of the page (see src/page/).
+# The peddler, on the other side of the door of the wizard's house (see src/page/Home.js).
 # Topics with "> buy:" are purchases: the answers are what is said on the
 # first purchase, the second, and so on; "> else:" is said when the player
 # cannot afford it, "> gone:" when there are no more, and "> quote:" when the
 # player asks what it costs.
-# {cost} {foo} {short} {holds} and {eyes} {jar} {ladder} {legs} (prices) are filled in.
+# {cost} {foo} {short} {holds} and {eyes} {jar} {cave} {legs} (prices) are filled in.
 
 name: the peddler
 
@@ -24,15 +24,15 @@ Lovely stuff. Nobody knows what it's for. I'll take all you have.
 Eyes, to begin with. Then a bigger jar. One thing at a time.
 
 [wares, sell, buy, goods, trade, stock, things, got]
-> needs: bought-eyes, !bought-ladder
-A bigger jar. And a ladder, if you're curious where all that foo comes from.
+> needs: bought-eyes, !bought-cave
+A bigger jar. And foo generation management, if you're curious where all that foo comes from.
 
 [wares, sell, buy, goods, trade, stock, things, got]
-> needs: bought-ladder
+> needs: bought-cave
 Jars. And legs, for a great deal of foo. Everything else you'll have to find up there.
 
 [price, cost, much, money]
-Eyes {eyes}. A jar {jar}. The ladder {ladder}. Legs {legs}. You have {foo}, by the sound of it.
+Eyes {eyes}. A jar {jar}. Management {cave}. Legs {legs}. You have {foo}, by the sound of it.
 
 [eyes, eye, see, look, sight]
 > buy: eyes
@@ -41,7 +41,7 @@ Eyes {eyes}. A jar {jar}. The ladder {ladder}. Legs {legs}. You have {foo}, by t
 > quote: {cost} foo the pair.
 There. One pair, through the slot. Put them in the front.
 
-See the jar? See the slot? That's me, behind the slot.
+See the jar? See the door? That's me, behind the door.
 
 [jar, bigger, storage, bottle]
 > buy: jar
@@ -58,43 +58,43 @@ Bigger again. {holds}. You'll want a stool to see into it.
 ---
 My largest. {holds}. It was a cistern, properly speaking.
 
-[ladder, up, above, climb, cave, management]
+[management, cave, generation, source, where, above]
 > needs: bought-eyes
-> buy: ladder
-> else: The ladder is {cost} foo. Yes, for a ladder. You have {foo}.
-> gone: You have the ladder. Look up.
-> quote: {cost} foo. Yes, for a ladder.
-One ladder. Foo generation management, the last owner called it.
+> buy: cave
+> else: Foo generation management is {cost} foo. You have {foo}.
+> gone: You have it. Press the button.
+> quote: {cost} foo, and cheap at that.
+Done. Foo generation management. There's a button for it now, up by your foo.
 
-Go up and look. There's more foo up there than ever comes down. Dirt is only writing: select some and delete it.
+It shows you where the foo comes from. There's more up there than ever comes down. Dirt is only writing: select some and delete it.
 
-[legs, leg, walk, mobility, move, out, door]
-> needs: bought-ladder
+[legs, leg, walk, mobility, move, out]
+> needs: bought-cave
 > buy: legs
 > else: Legs are {cost} foo. You have {foo}. You'll need a bigger jar, and a better drip.
 > gone: You've legs already. Use them.
 > quote: {cost} foo. They're good legs.
 Two legs, one after the other, through the slot. Mind how you go.
 
-You'll be as strong out here as your cups are fed in there. Step back from the wall when you're ready. Escape, I think they call it.
+You'll be as strong out here as your cups are fed in there. I'll get the door.
 
 [stone, boulder, slab, hard, tab, slide, indent, push]
-> needs: bought-ladder
+> needs: bought-cave
 Don't rub out stone. It'll cost you fifty a character and your temper besides.
 
 Indent it. Put the caret on it, press Tab, and the whole line shuffles along, if there's a gap further down the line for it to shuffle into. No gap? Rub out one bit of dirt and you have one.
 
 [dirt, dig, erase, delete, basin, drain, cup, cups, stat, hp, magic]
 > hidden
-> needs: bought-ladder
+> needs: bought-cave
 Costs you foo to rub it out, so rub out as little as you can. The basins up there are full. They only want a way down.
 
 And mind the cups. What falls in a cup is gone, but it's the making of you: the faster a cup is fed, the more of you there is.
 
-[wall, outside, slot, where]
+[door, wall, outside, slot]
 > hidden
 > after: hello
-It's a wall with a slot in it. I'm on the other side. That's most of what I know about walls.
+It's a door with a slot in it. I'm on the other side. It opens for people with legs.
 
 [*]
 Didn't catch that. It's a thick wall.

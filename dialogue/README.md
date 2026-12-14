@@ -57,10 +57,10 @@ Hearing a topic also sets a flag by itself, named `<file>.<first keyword>`
 
 To start a line of speech with a literal `#`, write `\#`.
 
-## The peddler's shop (the 2D page)
+## The peddler's shop
 
-`peddler.txt` is spoken through the wall of the page (`/page.html`,
-`src/page/`). There a topic can be a purchase:
+`peddler.txt` is spoken through the door of the wizard's house
+(`?scene=house`, run by `src/page/Home.js`). There a topic can be a purchase:
 
 | Directive | Meaning |
 |---|---|
@@ -71,4 +71,7 @@ To start a line of speech with a literal `#`, write `\#`.
 
 In anything the peddler says, `{foo}` is the foo the player has, `{cost}` the
 price of the thing being bought, `{short}` how much more is needed, `{holds}`
-what the jar holds, and `{eyes}` `{jar}` `{ladder}` `{legs}` the current prices.
+what the jar holds, and `{eyes}` `{jar}` `{cave}` `{legs}` the current prices.
+
+Any entity can do the same: give it a `respond(topic, lines, said)` function
+and what it returns is said in place of `lines`.

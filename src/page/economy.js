@@ -1,4 +1,4 @@
-// The page's economy: foo, the jar it collects in, and what can be bought.
+// The economy: foo, the jar it collects in, and what can be bought.
 // No drawing and no browser APIs in here, so it can be run and tested alone.
 //
 // Foo arrives one orb at a time, through the hole in the cave floor (see
@@ -7,7 +7,7 @@
 //
 // Pacing (for now a quick introduction): the cave within a minute or two,
 // legs within five to ten. Played without a wasted second it is 40 seconds to
-// the ladder and a little under four minutes to the legs.
+// the cave and a little under four minutes to the legs.
 
 /**
  * What the peddler sells. `cost(n)` is the price of the next one when n are
@@ -16,7 +16,7 @@
 export const ITEMS = {
   eyes: { name: 'a pair of eyes', max: 1, cost: () => 5 },
   jar: { name: 'a bigger jar', max: 4, cost: (n) => [8, 25, 90, 300][n] },
-  ladder: { name: 'a ladder', max: 1, cost: () => 25 },
+  cave: { name: 'foo generation management', max: 1, cost: () => 25 },
   legs: { name: 'a pair of legs', max: 1, cost: () => 1500 },
 };
 
