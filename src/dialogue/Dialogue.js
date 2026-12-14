@@ -171,10 +171,12 @@ export class Dialogue {
     const eye = player.eye;
     for (const ent of world.entities.values()) {
       if (!ent.talk || !ent.body) continue;
-      const p = ent.body.translation();
+      // someone heard but not seen (through a hole in a wall) is spoken to where their voice comes from
+      const v = ent.voiceAt;
+      const p = v ? { x: v.x, y: v.y - 0.15, z: v.z } : ent.body.translation();
       const dist = Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z);
       if (dist > HEAR_RANGE) continue;
-      const height = ent.box ? ent.box.max.y : 1.6;
+      const height = v ? 0.3 : ent.box ? ent.box.max.y : 1.6;
       const top = view.project({ x: p.x, y: p.y + height, z: p.z });
       const foot = view.project({ x: p.x, y: p.y, z: p.z });
       if (!top || !foot || top.c < 0 || top.c >= COLS || top.r >= VIEW_ROWS || foot.r < 0) continue;

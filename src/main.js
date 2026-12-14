@@ -17,12 +17,12 @@ import { buildDungeon } from './level/dungeon.js';
 import { buildEscape } from './level/escape.js';
 import { Home } from './page/Home.js';
 
-// ?scene=dungeon (the default): a crawl to try combat in. ?scene=village: the
-// visual test scene, with people to talk to. ?scene=demo: the spell sandbox.
-// N in walk mode steps through them. The dungeon is where the game really
-// begins: rooted in its first cell, in front of a jar and a door (see
-// page/Home.js, which also lists the ?at= cheats for skipping ahead).
-const SCENES = { dungeon: buildDungeon, escape: buildEscape, village: buildVillage, demo: buildDemo };
+// The game starts in the escape scene: rooted in a cell, in front of a jar and
+// a barred doorway (see page/Home.js, which also lists the ?at= cheats for
+// skipping ahead). ?scene=dungeon: the old crawl to try combat in.
+// ?scene=village: the visual test scene, with people to talk to. ?scene=demo:
+// the spell sandbox. N in walk mode steps through them.
+const SCENES = { escape: buildEscape, dungeon: buildDungeon, village: buildVillage, demo: buildDemo };
 
 const STEP = 1 / 60;
 const LOOK = 0.0023;
@@ -62,7 +62,7 @@ class Game {
     this.combat = new Combat(this);
     this.fire = new Fire(this);
     const scene = new URLSearchParams(location.search).get('scene');
-    this.scene = SCENES[scene] ? scene : 'dungeon';
+    this.scene = SCENES[scene] ? scene : 'escape';
     const info = SCENES[this.scene](this.world, this) ?? {};
     this.start = info.start ?? { x: 0, y: 0, z: 0 };
     this.player = new Player(this.world, this.camera, this.start, info.yaw ?? 0);

@@ -2,10 +2,13 @@
 // leaving more than one way through everything.
 //
 //   the cell       where the game begins (the opening itself is page/Home.js,
-//                  set up here by cell.js). Then: out. Un-write the bars across
-//                  the doorway (dear), or a gap's worth of them, or cut them
-//                  through at both ends (cheap), or take the boards off the gap
-//                  into the empty cell next door.
+//                  set up here by cell.js). The wizard faces the dirt wall
+//                  between their cell and the peddler's, with a hole in it to
+//                  talk through. Then: out. Dirt is cheap to un-write: through
+//                  that wall into the peddler's cell, and through the dirt wall
+//                  on its far side into a side corridor. (Or the iron bars of
+//                  the wizard's own doorway, which are dear, or cut through at
+//                  both ends, which is cheap.)
 //   the passage    an old prisoner behind bars, with advice. Up the corridor,
 //                  two guards talking at their post. They can be fought, or
 //                  never met at all: what they are saying gives away a coal
@@ -27,7 +30,7 @@ import { boxPoints, prismPoints, ellipsoidPoints, rockPoints, offsetPoints as at
 import * as model from './models.js';
 import { spawn, GOBLIN, GIANT_SPIDER, SPIDERLING } from '../combat/creatures.js';
 import { crate, table, oilBarrel, candelabra, brazier, web, pickup, WOOD, STONE } from './props.js';
-import { furnishCell } from './cell.js';
+import { furnishCell, wallFrame, dirtWall } from './cell.js';
 import { buildOverworld, dragonFlyover, CLIFF, MOUTH_X } from './overworld.js';
 import { COLOR } from '../config.js';
 
@@ -63,11 +66,11 @@ function layout() {
   dig(8, 20, 8, 20); // door between guard post and mess hall
   dig(7, 21, 10, 24); // the guard post
   dig(8, 25, 8, 27); // the corridor down to the cells
-  dig(2, 28, 10, 28); // the passage along the cells
+  dig(1, 28, 10, 28); // the passage along the cells
+  dig(1, 29, 1, 32); // ...and a side corridor down the far side of the peddler's cell
   dig(11, 26, 13, 28); // the store room, at its east end
   dig(HOME - 1, 30, HOME + 1, 32, 'c'); dig(HOME, 29, HOME, 29, 'D'); // the cell the game starts in, and its door
-  dig(1, 30, 2, 32); dig(2, 29, 2, 29); // the empty cell west of it, its door long gone
-  dig(3, 31, 3, 31); // the boarded-up gap between the two
+  dig(HOME - 3, 30, HOME - 2, 32, 'c'); // the peddler's cell, west of it: only a wall of dirt between the two, and no door
   dig(8, 30, 9, 32); dig(8, 29, 8, 29); // the old prisoner's, to the east
   return grid;
 }
@@ -130,42 +133,42 @@ export function buildEscape(world, game) {
   world.addConvex({ name: 'rock', pieces: rock, sliceable: false });
 
   // ---- the cell the game begins in --------------------------------------------------------
-  // The wizard starts rooted in front of its north wall, three metres back and
-  // square on (see cell.js and page/Home.js): that wall has to stay as it is,
-  // with the bars flush in it and nothing in front of it.
-  const north = Z(30) - 1; // the inside face of the cell's north wall
+  // The wizard starts rooted in front of its west wall, three metres back and
+  // square on (see cell.js and page/Home.js). That wall is dirt, with a small
+  // hole the peddler in the next cell talks through; the jar and its spout stand
+  // against it. Nothing else may stand between the wizard and that wall, and the
+  // bars of the doorway are in the north wall, out of sight to the right.
+  const north = Z(30) - 1; // the inside face of the cells' north wall
+  const west = X(HOME) - 3; // ...and of the wizard's west wall: the peddler's cell is beyond it
+  const frame = wallFrame({ x: west, z: Z(31) }, 'west');
+  const hole = { u: 1.0, y: 1.47, w: 0.34, h: 0.24 }; // at eye height, right of centre
+  dirtWall(world, frame, { u0: -3, u1: 3, height: CELL, hole });
+  dirtWall(world, frame, { u0: -3, u1: 3, height: CELL, v: -(2 * TILE - 0.3) }); // the peddler's far wall: the corridor is behind it
+  const holeAt = frame.world(hole.u, hole.y, 0);
   const home = furnishCell(world, {
-    wall: { x: X(HOME), z: north },
-    facing: 'north',
+    wall: { x: west, z: Z(31) },
+    facing: 'west',
     ceiling: CELL,
-    // leaning on the passage wall beside the doorway, his back to it: heard through the bars, never seen through them
-    peddlerAt: { x: X(HOME) + 1.65, z: north - TILE - 0.3, yaw: Math.PI },
-    knockAt: { x: X(HOME), y: DOOR, z: north },
-    outside: { x: X(HOME) + 0.3, z: north - 3.6 },
-    opening: { u: 0, width: TILE, height: DOOR, behind: 0.14 }, // the barred doorway: nothing shows beyond the bars from the start
+    // slumped in the corner of his cell, against its south wall: heard through the hole, never seen through
+    // it, and clear of anywhere the wizard might cut their way in (all but the last half metre of the wall)
+    peddlerAt: { ...frame.world(-2.62, 0, -0.95), yaw: Math.PI },
+    knockAt: { x: holeAt.x, y: hole.y, z: holeAt.z }, // where his voice comes from
+    outside: { x: X(1), z: Z(31) }, // in the side corridor
   });
-  // The way out is the first lesson: bars across the doorway, flush with the
-  // wall, set in the stone top and bottom. Un-writing them whole costs a lot of
-  // magic; a cut through each end costs very little.
+  // The doorway has iron bars, flush with the north wall and set in the stone
+  // top and bottom. Un-writing them whole costs a lot of magic; a cut through
+  // each end costs very little. (The dirt walls are the easy way out.)
   {
     const bars = [];
     for (let i = 0; i < 8; i++) bars.push(prismPoints(0.03, 0.03, DOOR, 6, 0).map((p) => p.set(p.x - 0.875 + i * 0.25, p.y, p.z)));
-    bars.push(boxPoints(TILE, 0.06, 0.05, 0, 0.6, 0), boxPoints(TILE, 0.06, 0.05, 0, 2.1, 0));
+    // (the rails stop short of the jambs: a section cut free must be able to fall, not wedge in the doorway)
+    bars.push(boxPoints(TILE - 0.14, 0.06, 0.05, 0, 0.6, 0), boxPoints(TILE - 0.14, 0.06, 0.05, 0, 2.1, 0));
     world.addConvex({ name: 'cell bars', position: [X(HOME), 0, north - 0.07], pieces: bars, toughness: 170, density: 7, anchored: 'ends' });
   }
-  // ...and so do the boards over the gap in the west wall. The cell beyond has no door at all.
-  world.addConvex({
-    name: 'boards',
-    position: [X(3), 0, Z(31)],
-    pieces: [-0.75, -0.25, 0.25, 0.75].map((z) => boxPoints(0.03, LOW, 0.47, 0.95, LOW / 2, z)),
-    ...WOOD,
-    toughness: 5, // thin, and half rotten
-    anchored: false,
-  });
-  // somewhere to have slept (at the back, out of the way of the wall)
+  // somewhere to have slept (against the east wall, behind the wizard)
   world.addConvex({ name: 'pallet', position: [X(HOME) + 1.9, 0, Z(32) + 0.4], pieces: [boxPoints(1.9, 0.18, 0.9, 0, 0.09, 0)], ...WOOD });
-  world.addConvex({ name: 'bucket', type: 'dynamic', position: [X(HOME) - 2.4, 0.02, Z(32) + 0.4], pieces: [prismPoints(0.16, 0.2, 0.34, 8, 0)], ...WOOD });
-  world.addConvex({ name: 'pallet', position: [X(1) - 0.3, 0, Z(31)], pieces: [boxPoints(0.9, 0.18, 1.9, 0, 0.09, 0)], ...WOOD });
+  world.addConvex({ name: 'bucket', type: 'dynamic', position: [X(HOME) + 2.5, 0.02, Z(30) - 0.4], pieces: [prismPoints(0.16, 0.2, 0.34, 8, 0)], ...WOOD });
+  world.addConvex({ name: 'pallet', position: [X(HOME - 2) - 0.3, 0, Z(32) + 0.4], pieces: [boxPoints(1.9, 0.18, 0.9, 0, 0.09, 0)], ...WOOD }); // the peddler's
 
   // ---- the old prisoner, behind bars across the passage ------------------------------------
   // Bars are set in the stone at both ends: one cut leaves them hanging.
@@ -278,12 +281,12 @@ export function buildEscape(world, game) {
   ]);
 
   const once = [
-    [(p) => p.z < north - 2 && p.z > Z(27), () => game.say('Out. Voices, up the corridor to the north. C to go quietly: running is heard a long way off.', 9)],
+    [(p) => (p.z < north - 2 && p.z > Z(27)) || p.x < X(1) + 0.9, () => game.say('Out. Voices, up the corridor to the north. C to go quietly: running is heard a long way off.', 9)],
     [(p) => p.z < Z(13) + 1 && p.z > Z(11) && p.x < X(8), () => game.say('The cut stone ends. Beyond is cave, and the smell of something that is not goblin.', 8)],
     [(p) => p.x > X(7) - 1 && p.z < Z(10) && p.z > Z(8), () => game.say('It opens out ahead. Something very large is asleep in there. It hears better than it sees.', 10)],
     [(p) => p.z < Z(2), () => game.say('Daylight.', 4)],
     [(p) => p.z < -2, () => dragonFlyover(world, game)],
-    [(p) => p.z < -13, () => game.say('The whole country lies below you: a lake, a village, a castle on its hill, and far off the mountain the dragon went home to.', 14)],
+    [(p) => p.z < -13, () => game.say('The whole country lies below you: a lake, a village, a castle on its hill, and far out on the water an island that is all one mountain. The dragon went home to it.', 14)],
   ];
   floor.update = (ent, dt) => {
     if (game.home?.rooted) return; // the opening is still going on in the cell: nothing out here has started
@@ -302,8 +305,8 @@ export function buildEscape(world, game) {
   return {
     home, // the opening happens in the cell (page/Home.js); without it (?home=off) you just start there
     start: { x: X(HOME), y: 0, z: Z(31) },
-    yaw: 0, // facing the bars
-    intro: 'A cell, and bars across its doorway. E lets you lay hands on the text of the world: drag across it, press Delete. It costs magic.',
+    yaw: Math.PI / 2, // facing the dirt wall and the hole in it
+    intro: 'A cell: dirt to the west, iron bars to the north. E lets you lay hands on the text of the world: drag across it, press Delete. It costs magic.',
   };
 }
 

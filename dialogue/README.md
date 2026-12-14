@@ -59,8 +59,8 @@ To start a line of speech with a literal `#`, write `\#`.
 
 ## The peddler's shop
 
-`peddler.txt` is spoken through the door of the wizard's house
-(`?scene=house`, run by `src/page/Home.js`). There a topic can be a purchase:
+`peddler.txt` is spoken through a hole in the wall of the cell the game
+begins in (run by `src/page/Home.js`). There a topic can be a purchase:
 
 | Directive | Meaning |
 |---|---|
@@ -72,6 +72,9 @@ To start a line of speech with a literal `#`, write `\#`.
 In anything the peddler says, `{foo}` is the foo the player has, `{cost}` the
 price of the thing being bought, `{short}` how much more is needed, `{holds}`
 what the jar holds, and `{eyes}` `{jar}` `{cave}` `{legs}` the current prices.
+
+`peddler.txt` begins with a summary of how to hold a topic back until something
+has been bought (`> needs: bought-legs`), and the flags that can be tested.
 
 Any entity can do the same: give it a `respond(topic, lines, said)` function
 and what it returns is said in place of `lines`.

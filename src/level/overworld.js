@@ -3,7 +3,9 @@
 // The starter dungeon is inside a mountain on the south edge of it, and its
 // cave mouth opens onto a ledge at (MOUTH_X, 0, 0) looking north, so the first thing
 // the player sees of the world is most of it: the long slope down, a lake, a
-// village, a forest, a castle on its hill, and the dragon's mountain behind.
+// village, a forest, a castle on its hill, and out on the water an island that
+// is all one mountain: the dragon's, and where the peddler's treasure is buried
+// (the map of it is page/MapScreen.js, drawn from the numbers in this file).
 import * as THREE from 'three';
 import { FLAG } from '../world/World.js';
 import { boxPoints, prismPoints, gablePoints, rockPoints, fbm, smoothstep, mulberry32 } from '../world/shapes.js';
@@ -19,12 +21,17 @@ const SIZE = 1400, SEGMENTS = 280; // squares of 5 m: the cave mouth below is la
 export const MOUTH_X = 20;
 export const VALLEY = -110; // how far below the cave mouth the valley floor is
 export const PLACES = {
-  lair: { x: MOUTH_X + 150, z: -620 }, // the dragon's mountain
+  lair: { x: MOUTH_X + 170, z: -560 }, // the dragon's mountain: an island in the sea the lake opens into
   village: { x: MOUTH_X - 110, z: -430 },
   castle: { x: MOUTH_X - 250, z: -350 },
   lake: { x: MOUTH_X + 60, z: -350 },
   forest: { x: MOUTH_X + 280, z: -420 },
 };
+/** The island the lair stands on is this far across at the waterline, and the sea round it reaches this far out. */
+export const ISLAND_R = 130, SEA_R = 245;
+export const LAKE_R = 112, FOREST_R = 150;
+/** Height of the sea's surface. */
+export const WATER = VALLEY - 6;
 /** The cliff over the cave mouth rises this much in its first 5 m. The dungeon's rock is cut to match. */
 export const CLIFF = 30;
 
@@ -56,11 +63,13 @@ export function height(x, z) {
   // (steepest at the top, easing out: from the lip of the ledge nothing is hidden behind the slope's own shoulder)
   const down = 1 - (1 - Math.min(1, Math.max(0, (-18 - z) / 272))) ** 1.6;
   let h = VALLEY * down;
-  h += (fbm(x * 0.006 + 3, z * 0.006) - 0.5) * 34 * smoothstep(-40, -150, z); // rolling ground, none near the ledge
-  h += 260 * (1 - smoothstep(0, 240, near(x, z, PLACES.lair))) ** 1.3; // the dragon's mountain
+  const sea = 1 - smoothstep(SEA_R - 45, SEA_R + 10, near(x, z, PLACES.lair)); // 1 out on the sea, 0 ashore
+  h += (fbm(x * 0.006 + 3, z * 0.006) - 0.5) * 34 * smoothstep(-40, -150, z) * (1 - sea); // rolling ground, none near the ledge
+  h -= 24 * sea; // the sea bed
+  h += 300 * (1 - smoothstep(0, ISLAND_R + 14, near(x, z, PLACES.lair))) ** 1.3; // the dragon's mountain, straight up out of the water
   h += 20 * (1 - smoothstep(10, 70, near(x, z, PLACES.castle))); // the castle's hill
   h -= 12 * (1 - smoothstep(70, 125, near(x, z, PLACES.lake))); // the lake's hollow
-  h += 150 * smoothstep(500, 690, Math.max(Math.abs(x), -z)); // mountains round the rim
+  h += 150 * smoothstep(500, 690, Math.max(Math.abs(x), -z)) * (1 - sea); // mountains round the rim (the sea runs out between them)
   return h;
 }
 
@@ -91,6 +100,20 @@ export function buildOverworld(world) {
     flags: FLAG.FLAT | FLAG.NO_DEPTH,
   });
 
+  // ...and the sea it opens into to the north-east, with the dragon's island in it
+  const { lair } = PLACES;
+  world.addConvex({
+    name: 'the sea',
+    position: [lair.x, WATER, lair.z],
+    pieces: [prismPoints(SEA_R + 8, SEA_R + 8, 0.5, 32, 0)],
+    sliceable: false,
+    backdrop: true,
+    fill: '~',
+    color: COLOR.WATER,
+    flags: FLAG.FLAT | FLAG.NO_DEPTH,
+  });
+  const dry = (x, z) => near(x, z, lair) > SEA_R + 12; // nothing grows in the sea
+
   // ---- a village ----------------------------------------------------------------------
   const { village } = PLACES;
   for (let i = 0; i < 11; i++) {
@@ -117,13 +140,15 @@ export function buildOverworld(world) {
   const pine = (x, z, s) => fixed('pine', x, z, [prismPoints(0.22 * s, 0.16 * s, 2.2 * s, 6, 0), prismPoints(1.4 * s, 0, 5 * s, 12, 1.9 * s)], ICON.pine);
   const { forest } = PLACES;
   for (let i = 0; i < 210; i++) {
-    const a = rand(0, Math.PI * 2), r = Math.sqrt(rng()) * 150;
-    pine(forest.x + Math.cos(a) * r * 1.2, forest.z + Math.sin(a) * r, rand(1.6, 2.6));
+    const a = rand(0, Math.PI * 2), r = Math.sqrt(rng()) * FOREST_R;
+    const x = forest.x + Math.cos(a) * r * 1.2, z = forest.z + Math.sin(a) * r, size = rand(1.6, 2.6);
+    if (dry(x, z)) pine(x, z, size);
   }
   for (let i = 0; i < 70; i++) {
     const x = MOUTH_X + rand(-420, 420), z = rand(-300, -40);
     if (Math.abs(x - MOUTH_X) < 26 && z > -70) continue; // keep the way down from the ledge clear
-    pine(x, z, rand(1.4, 2.4));
+    const size = rand(1.4, 2.4);
+    if (dry(x, z)) pine(x, z, size);
   }
   // something in the foreground: a few boulders and wind-bent pines about the ledge
   for (const [dx, z, s] of [[-9, -13, 1.1], [11, -15, 0.8], [-14, -6, 1.4], [15, -5, 1.0], [7, -19, 0.6], [-5, -21, 0.7]]) {
@@ -156,20 +181,21 @@ export function buildOverworld(world) {
 
 /**
  * The dragon comes over the mountain from behind the player, low enough to
- * duck from, and beats away north to its own mountain, where it stays, circling.
+ * duck from, and beats away north to its island, where it stays, circling the peak.
  */
 export function dragonFlyover(world, game) {
   const p = game.player.position;
   const { lair } = PLACES;
   const top = height(lair.x, lair.z);
   const path = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(p.x - 10, 52, p.z + 34), // over the cliff behind
-    new THREE.Vector3(p.x + 1, p.y + 12, p.z - 4), // right overhead
+    new THREE.Vector3(p.x - 10, 60, p.z + 36), // over the mountain behind
+    new THREE.Vector3(p.x - 3, CLIFF + 12, p.z + 10), // clearing the lip of the cliff over the cave mouth...
+    new THREE.Vector3(p.x + 1, p.y + 12, p.z - 4), // ...and diving: right overhead
     new THREE.Vector3(p.x + 22, p.y + 4, p.z - 90), // out over the slope
     new THREE.Vector3(p.x + (lair.x - p.x) * 0.55, -20, lair.z * 0.5),
-    new THREE.Vector3(lair.x - 60, top + 20, lair.z + 50), // up to the peak
+    new THREE.Vector3(lair.x - 50, top + 20, lair.z + 45), // up to the peak
   ]);
-  const at = [0, 1.7, 5, 11.5, 19]; // seconds at each of those
+  const at = [0, 1.1, 2, 5.3, 11.8, 19.3]; // seconds at each of those
   let t = 0, circle = 0;
   const pos = new THREE.Vector3(), ahead = new THREE.Vector3();
   const along = (time) => {
@@ -199,8 +225,8 @@ export function dragonFlyover(world, game) {
         // home: round and round the peak
         circle += (16 / 75) * dt;
         const a = circle + 2.45;
-        pos.set(lair.x + Math.cos(a) * 75, top + 22 + Math.sin(a * 2) * 6, lair.z + Math.sin(a) * 75);
-        ahead.set(lair.x + Math.cos(a + 0.02) * 75, pos.y, lair.z + Math.sin(a + 0.02) * 75);
+        pos.set(lair.x + Math.cos(a) * 65, top + 22 + Math.sin(a * 2) * 6, lair.z + Math.sin(a) * 65);
+        ahead.set(lair.x + Math.cos(a + 0.02) * 65, pos.y, lair.z + Math.sin(a + 0.02) * 65);
       }
       ent.body.setTranslation(pos, false);
       ent.body.setRotation(yawQuat(Math.atan2(ahead.x - pos.x, ahead.z - pos.z)), false); // nose along its path
@@ -208,7 +234,7 @@ export function dragonFlyover(world, game) {
       if (!told && t > 2.2) {
         told = true;
         game.flags.add('saw-dragon');
-        game.say('A dragon. It passes close enough to count the scales, and beats away north to the far mountain.', 10);
+        game.say('A dragon. It passes close enough to count the scales, and beats away north, to the mountain that stands in the sea.', 10);
       }
     },
   });

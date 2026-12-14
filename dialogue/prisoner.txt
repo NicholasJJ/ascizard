@@ -14,13 +14,13 @@ I'm too old for it. But you... you've the look of someone who can put a hand to 
 
 The bars are iron and iron is dear, but there isn't much of it. A thin cut costs little. Mind, they're set in the stone both ends.
 ---
-Top and bottom, that's what I'd do. Or look at the boards.
+Top and bottom, that's what I'd do. Or leave the iron alone and go through the dirt.
 
 [bars, iron, lock, cage]
 Thin things are cheap to cut. One line near the lintel, one near the floor, and the middle has nothing left to hold it.
 
-[boards, board, wall, gap, hole, wood]
-There's a gap between your cell and the empty one north of it. They nailed boards over it when the mason ran off. The door of that cell hasn't shut in years.
+[dirt, wall, hole, gap, earth, peddler]
+The wall between your cell and the peddler's was never finished: it's only packed dirt. So is the wall on his far side, and there's a corridor behind that. Dirt costs next to nothing to rub out.
 
 [guard, guards, goblin, goblins, jailer]
 Two at the post, up the passage. They never stop talking. Listen to them a while. You learn things.

@@ -13,8 +13,14 @@
 //    Until then typed magic does nothing to the world either (see _rootSpells).
 //
 // "You have N foo" and the lines under it are part of the UI, and stay where
-// they are for the rest of the game. So does the cave button, which swaps the
-// screen for the 2D cave (CaveScreen.js) from wherever the player is.
+// they are for the rest of the game. So do the buttons under them: [ cave ]
+// swaps the screen for the 2D cave (CaveScreen.js) from wherever the player
+// is, and [ map ], once the peddler has handed it over, for the map
+// (MapScreen.js). Walking about, F and M do the same.
+//
+// The cave slides in from above and the cell slides away below it: the spout
+// in the cell is placed (level/cell.js) so that it lines up with the hole in
+// the cave's floor, and the two are seen to be the same hole.
 //
 // Cheats, in the address (each is taken off again once used, so a reload
 // carries on from the save):
@@ -27,6 +33,8 @@ import { GROUP, groups } from '../world/World.js';
 import { Economy, ITEMS } from './economy.js';
 import { Cave } from './cave.js';
 import { CaveScreen } from './CaveScreen.js';
+import { MapScreen } from './MapScreen.js';
+import { TextGrid } from './TextGrid.js';
 import { STATS, statsFromRates } from './stats.js';
 
 const SAVE_KEY = 'ascizard.home.1';
@@ -38,7 +46,7 @@ const JAR_THICK = 0.02;
 const MAX_ORBS = 200; // falling, piled and spilt together; past that foo is just counted
 const TEXT_C = 2;
 const ASKS_PRICE = /\b(how much|price|cost|what does|what do)\b/i;
-const BUTTON = '[ cave ]';
+const SLIDE_TIME = 0.5; // seconds the cave takes to slide in or out
 
 /**
  * ?at=NAME: points in the opening that can be skipped to. Each one includes
@@ -72,7 +80,11 @@ export class Home {
     this.fillT = 0;
     this.time = 0;
     this.saveT = SAVE_EVERY;
-    this.button = null; // where the cave button was last drawn: { c, r, w }
+    this.buttons = []; // where the buttons were last drawn: { c, r, w, open }
+    this.panel = null; // which full-screen screen is up: 'cave' | 'map'
+    this.slide = null; // the cave sliding in or out: { t, dir }
+    this.grid = new TextGrid(COLS, ROWS); // the cave, drawn off-screen while it slides
+    this.room = new TextGrid(COLS, ROWS); // the cell as it was when the cave was opened
     this.before = 'edit'; // the mode to go back to from the cave
     this.refusedT = 0; // seconds left to say that magic doesn't work yet
     try { this.storage = window.localStorage; } catch { this.storage = null; }
@@ -83,6 +95,7 @@ export class Home {
     }
     this.load();
     this.screen = new CaveScreen({ econ: this.econ, cave: this.cave });
+    this.map = new MapScreen();
     site.peddler.respond = (topic, lines, said) => this.respond(topic, lines, said);
     if (at !== null) this.skipTo(at);
     if (foo !== null && Number.isFinite(+foo)) this.econ.foo = Math.max(0, Math.min(this.econ.capacity, Math.floor(+foo)));
@@ -250,7 +263,7 @@ export class Home {
   }
 
   removeOrb(orb) {
-    this.game.world.remove(orb.ent);
+    if (!orb.ent.removed) this.game.world.remove(orb.ent);
     orb.state = 'gone';
   }
 
@@ -263,6 +276,7 @@ export class Home {
     };
 
     for (const orb of this.orbs) {
+      if (orb.ent.removed) { orb.state = 'gone'; continue; } // un-written by a spell: its foo is simply lost
       const p = orb.ent.body.translation();
       if (orb.state === 'falling') {
         if (inJar(p)) {
@@ -280,7 +294,7 @@ export class Home {
     }
 
     // the pile shows how full the jar is, not every orb in it
-    const pile = this.orbs.filter((o) => o.state === 'pile');
+    const pile = this.orbs.filter((o) => o.state === 'pile' && !o.ent.removed);
     const target = this.pileTarget;
     for (let i = pile.length - 1; i >= target; i--) this.removeOrb(pile[i]);
     if (pile.length < target && this.orbs.length < MAX_ORBS && (this.fillT -= dt) <= 0) {
@@ -295,7 +309,13 @@ export class Home {
 
   /** Turn what the peddler's script says into what is said: purchases are made here, and {numbers} filled in. */
   respond(topic, lines, said) {
-    const { econ } = this;
+    const { econ, flags } = this;
+    if (!flags.has('peddler.hello')) {
+      // whatever is said to him first, he answers with his greeting: it is where he explains how talking works
+      const hello = this.game.dialogue.scripts.get('peddler')?.topics.find((t) => t.keywords[0] === 'hello');
+      flags.add('peddler.hello');
+      if (hello) return hello.responses[0];
+    }
     const id = topic.meta?.buy;
     let cost = null;
     if (id) {
@@ -343,23 +363,64 @@ export class Home {
 
   // ---- the cave button ----------------------------------------------------------
 
-  openCave() {
+  /** Put a full-screen screen up: 'cave' (which slides in from above) or 'map'. */
+  open(panel) {
     const { game } = this;
-    if (!this.econ.owned.cave || this.inCave) return;
+    if (this.inCave) return;
+    if (panel === 'cave' ? !this.econ.owned.cave : !this.flags.has('has-map')) return;
     game.spells.commit();
     game.dialogue.send();
     this.before = game.mode;
     game.keys.clear();
     if (document.pointerLockElement) document.exitPointerLock();
+    // keep the view as it is now: the cell stands still behind whatever is up
+    this.room.chars.set(game.screen.chars);
+    this.room.fg.set(game.screen.fg);
+    this.panel = panel;
+    this.slide = panel === 'cave' ? { t: 0, dir: 1 } : null;
     game.mode = 'cave';
-    this.flags.add('seen-cave');
+    if (panel === 'cave') this.flags.add('seen-cave');
   }
 
-  closeCave() {
-    const { game } = this;
+  /** Put it away again. */
+  close() {
     if (!this.inCave) return;
+    if (this.panel === 'cave') {
+      // slide back out from wherever it has got to
+      this.slide = { t: this.slide ? SLIDE_TIME - this.slide.t : 0, dir: -1 };
+      return;
+    }
+    this._closed();
+  }
+
+  _closed() {
+    const { game } = this;
+    this.panel = null;
+    this.slide = null;
     game.mode = this.before;
     if (game.mode === 'walk') game.lockPointer();
+  }
+
+  /**
+   * Draw the cave part-way in: it comes down from the top, bottom edge first,
+   * and pushes the cell off the bottom. `shown` rows of it are on screen.
+   */
+  _drawSlide(shown) {
+    const { screen } = this.game;
+    const { grid, room } = this;
+    this.screen.draw(grid);
+    screen.inv.fill(0);
+    screen.invTone = 0;
+    screen.invBox = null;
+    const body = ROWS - 1; // the cave's own hint row is left off until it has arrived
+    for (let r = 0; r < ROWS; r++) {
+      const from = r < shown ? grid : room;
+      const row = r < shown ? body - shown + r : r - shown;
+      const a = row * COLS, b = r * COLS;
+      if (row < 0) { screen.clearRows(r, r); continue; }
+      screen.chars.set(from.chars.subarray(a, a + COLS), b);
+      screen.fg.set(from.fg.subarray(a, a + COLS), b);
+    }
   }
 
   bind() {
@@ -368,25 +429,30 @@ export class Home {
     window.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey) return;
       if (this.inCave) {
-        if (e.key === 'Escape') this.closeCave();
-        else if (!this.screen.key(e)) return;
+        if (e.key === 'Escape' || (this.panel === 'map' && e.code === 'KeyM')) this.close();
+        else if (this.slide || this.panel !== 'cave' || !this.screen.key(e)) return;
         e.preventDefault();
+      } else if (game.mode === 'walk' && e.code === 'KeyF') {
+        this.open('cave');
       } else if (game.mode === 'walk' && e.code === 'KeyM') {
-        this.openCave();
+        this.open('map');
       }
     });
     game.canvas.addEventListener('mousedown', (e) => {
       const at = cell(e);
       if (this.inCave) {
-        if (this.screen.mouseDown(at) === 'back') this.closeCave();
-      } else if (game.mode !== 'walk' && this.button && at.r === this.button.r && at.c >= this.button.c && at.c < this.button.c + this.button.w) {
-        this.openCave();
+        if (this.slide) return;
+        if ((this.panel === 'cave' ? this.screen : this.map).mouseDown(at) === 'back') this.close();
+      } else if (game.mode !== 'walk') {
+        const hit = this.buttons.find((b) => at.r === b.r && at.c >= b.c && at.c < b.c + b.w);
+        if (hit) this.open(hit.open);
       }
     });
-    window.addEventListener('mousemove', (e) => { if (this.inCave) this.screen.mouseMove(cell(e)); });
-    window.addEventListener('mouseup', () => { if (this.inCave) this.screen.mouseUp(); });
+    const digging = () => this.inCave && this.panel === 'cave' && !this.slide;
+    window.addEventListener('mousemove', (e) => { if (digging()) this.screen.mouseMove(cell(e)); });
+    window.addEventListener('mouseup', () => { if (digging()) this.screen.mouseUp(); });
     window.addEventListener('wheel', (e) => {
-      if (!this.inCave) return;
+      if (!digging()) return;
       this.screen.wheel(e.deltaY);
       e.preventDefault();
     }, { passive: false });
@@ -409,6 +475,7 @@ export class Home {
     if (econ.full) flags.add('seen-full');
     if (econ.earned >= KNOCK_AT) flags.add('knocked');
     site.peddler.talk = flags.has('knocked') ? 'peddler' : undefined; // no one is there until the knock
+    site.peddler.voiceAt = this.rooted ? site.knockAt : null; // until the wizard can go and look, he is a voice at the hole
     if (game.dialogue.partner === site.peddler) flags.add('peddler-met');
     this.applyStats();
 
@@ -416,8 +483,21 @@ export class Home {
     if (this.inCave) {
       // the cell stands still while the cave is being looked at: foo is counted, not dropped
       for (let n = dropped; n > 0; n--) econ.catch();
-      this.screen.update(dt);
-      this.screen.draw(game.screen);
+      if (this.panel === 'map') {
+        this.map.draw(game.screen, game.player.position, this.time, flags);
+      } else {
+        this.screen.update(dt);
+        if (this.slide && (this.slide.t += dt) >= SLIDE_TIME) {
+          if (this.slide.dir < 0) { this._closed(); return false; }
+          this.slide = null;
+        }
+        if (this.slide) {
+          const p = this.slide.t / SLIDE_TIME, eased = p * p * (3 - 2 * p);
+          this._drawSlide(Math.round((this.slide.dir > 0 ? eased : 1 - eased) * ROWS));
+        } else {
+          this.screen.draw(game.screen);
+        }
+      }
       game.screen.draw();
       return true;
     }
@@ -443,9 +523,9 @@ export class Home {
   story() {
     const { econ, flags } = this;
     const lines = [[`You have ${econ.foo} foo.`, COLOR.INK]];
-    if (flags.has('seen-full') || econ.owned.jar) {
-      lines.push([`The jar holds ${econ.capacity}.${econ.full ? ' It is full.' : ''}`, COLOR.INK]);
-    }
+    // (kept short: the foo falls down the screen just to the right of these)
+    if (flags.has('seen-full') || econ.owned.jar) lines.push([`The jar holds ${econ.capacity}.`, COLOR.INK]);
+    if (econ.full) lines.push(['It is full.', COLOR.INK]);
     if (econ.owned.cave) {
       const stats = this.stats;
       lines.push(['', 0]);
@@ -453,7 +533,7 @@ export class Home {
     }
     if (flags.has('has-map')) {
       lines.push(['', 0]);
-      lines.push(['You carry a map to an island.', COLOR.INK]);
+      lines.push(['You carry a map.', COLOR.INK]);
     }
     return lines;
   }
@@ -466,13 +546,15 @@ export class Home {
 
     const lines = this.story();
     lines.forEach(([text, color], i) => screen.write(TEXT_C, 1 + i, text, color));
-    this.button = null;
-    if (this.econ.owned.cave) {
-      const r = 2 + lines.length;
-      screen.write(TEXT_C, r, BUTTON, COLOR.INK);
-      if (!this.rooted) screen.write(TEXT_C + BUTTON.length + 1, r, '(M)', COLOR.SOFT);
-      this.button = { c: TEXT_C, r, w: BUTTON.length };
-    }
+    this.buttons = [];
+    let r = 2 + lines.length;
+    const button = (label, key, open) => {
+      screen.write(TEXT_C, r, label, COLOR.INK);
+      if (!this.rooted) screen.write(TEXT_C + label.length + 1, r, `(${key})`, COLOR.SOFT);
+      this.buttons.push({ c: TEXT_C, r: r++, w: label.length, open });
+    };
+    if (this.econ.owned.cave) button('[ cave ]', 'F', 'cave');
+    if (flags.has('has-map')) button('[ map ]', 'M', 'map');
 
     if (flags.has('knocked') && !flags.has('peddler-met') && this.time % 3 < 1.5) {
       const at = view.project(site.knockAt);
