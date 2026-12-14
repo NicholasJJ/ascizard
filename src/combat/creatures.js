@@ -1,0 +1,551 @@
+// Things that fight back.
+//
+// A creature is one dynamic body made of named convex parts ("legL", "head").
+// Spells cut it like anything else; what matters afterwards is which parts are
+// still attached. Each kind says what losing a part does to it.
+import * as THREE from 'three';
+import { boxPoints, ellipsoidPoints, rotatePoints, offsetPoints as at } from '../world/shapes.js';
+import { QUERY_SOLID } from '../world/World.js';
+import { addLegs } from './legs.js';
+
+const TURN = 7; // radians per second
+const SEE_EVERY = 0.15;
+const ALERT = 8; // metres within which one creature noticing you rouses the others
+const SENSE = 1.1; // metres: this close it knows you are there, whichever way it faces
+const SUSPICIOUS = 0.3; // awareness at which it starts looking for what bothered it
+const FORGET = 7; // seconds without sight of you before it gives up the hunt
+const LUNGE_GAP = 2.5; // seconds between one creature starting a lunge and the next being allowed to
+
+/** Name the part a piece belongs to (and, for a piece that is posed, the bone that moves it). */
+const part = (name, points, bone) => { points.part = name; if (bone) points.bone = bone; return points; };
+
+/** A box-section beam from a to b ([x, y, z]), running a little past both ends so joints overlap. */
+function beam(a, b, thick, over = 0.04) {
+  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b);
+  const len = A.distanceTo(B) + over * 2;
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize());
+  const mid = A.add(B).multiplyScalar(0.5);
+  return boxPoints(thick, len, thick).map((p) => p.applyQuaternion(q).add(mid));
+}
+
+// ---- goblin ----------------------------------------------------------------------
+
+function goblinModel() {
+  const arm = (side, swing) => at(rotatePoints(boxPoints(0.1, 0.55, 0.11, 0, -0.275, 0), 'x', swing), side * 0.26, 0.95, 0);
+  const ear = (side) => at(rotatePoints(boxPoints(0.17, 0.05, 0.03), 'z', side * 0.45), side * 0.23, 1.16, 0);
+  return [
+    part('legL', boxPoints(0.14, 0.52, 0.16, -0.11, 0.26, 0)),
+    part('legR', boxPoints(0.14, 0.52, 0.16, 0.11, 0.26, 0)),
+    part('torso', boxPoints(0.44, 0.5, 0.26, 0, 0.73, 0)),
+    part('head', at(ellipsoidPoints(0.17, 0.16, 0.17), 0, 1.1, 0.02)),
+    part('head', ear(-1)),
+    part('head', ear(1)),
+    part('head', boxPoints(0.05, 0.05, 0.1, 0, 1.08, 0.2)), // nose
+    part('armL', arm(-1, 0.15)),
+    part('armR', arm(1, -1.0)), // sword arm, held out in front
+    part('sword', boxPoints(0.035, 0.7, 0.08, 0.26, 0.98, 0.48)),
+    part('sword', boxPoints(0.2, 0.04, 0.06, 0.26, 0.68, 0.48)), // crossguard
+  ];
+}
+
+export const GOBLIN = {
+  kind: 'goblin',
+  model: goblinModel,
+  icons: [[' o ', '/H\\', '/ \\'], ['g']],
+  hp: 30,
+  toughness: 950,
+  partTough: { head: 2, sword: 5 },
+  core: ['torso'],
+  flammable: 0.5,
+  // senses: how far it sees, the full angle of what it can see in front of it, and how sharp its ears are
+  sight: 15,
+  fov: 2.3,
+  hearing: 1,
+  eye: 1.1,
+  shouts: ['Oi! You!', 'Prisoner!', 'Get it!'],
+  speed: 2.3,
+  // how it fights: keeps `standoff` metres away, then lunges in at `lunge` x its speed
+  standoff: 4.5,
+  lunge: 3,
+  // windup = the warning before a lunge (it turns red); rest = how long it hangs back after one
+  attack: { reach: 1.5, damage: 4, windup: 0.6, rest: 4.5, text: "The goblin's blade bites into you." },
+  limbs: { head: { vital: true }, legL: { bonus: 5 }, legR: { bonus: 5 }, armL: { bonus: 4 }, armR: { bonus: 4 } },
+  vitalText: () => 'The goblin loses its head.',
+  /** Work out what it can still do from what it has lost. Returns something to tell the player. */
+  adapt(c) {
+    const lost = (p) => c.limbs[p].lost;
+    const legs = (lost('legL') ? 0 : 1) + (lost('legR') ? 0 : 1);
+    const msg = [];
+    const speed = [0.45, 1.0, 2.3][legs];
+    if (speed !== c.speed) msg.push(legs ? 'The goblin hops on, slower, on one leg.' : 'The goblin drags itself along the floor.');
+    c.speed = speed;
+    if (lost('armR') && c.attack.reach > 1) {
+      c.attack = { reach: 0.95, damage: 2, windup: 0.6, rest: 4, text: 'The goblin sinks its teeth into you.' };
+      msg.push('Its sword arm falls away. It bares its teeth instead.');
+    }
+    return msg.join(' ');
+  },
+  chunkName(chunk) {
+    const p = mainPart(chunk);
+    const what = { legL: 'leg', legR: 'leg', armL: 'arm', armR: 'sword arm', head: 'head', sword: 'sword', torso: 'half' }[p] ?? 'piece';
+    return p === 'sword' ? "goblin's sword" : `severed goblin ${what}`;
+  },
+};
+
+// ---- spiders ---------------------------------------------------------------------
+//
+// One build at any size: a giant one to fight, and little ones that come with it.
+
+const SPIDER_LEGS = ['leg0', 'leg1', 'leg2', 'leg3', 'leg4', 'leg5', 'leg6', 'leg7'];
+
+/**
+ * Four legs a side, fanned from front to back; each goes up to a knee and down
+ * to a foot. Neighbouring legs step in opposite sets, and so do the two legs
+ * of a pair, so there are always four feet on the ground. `s` = size.
+ */
+function spiderJoints(s) {
+  const fan = [1.05, 0.4, -0.25, -0.9]; // radians forward of straight out sideways
+  const joints = [];
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 4; i++) {
+      const dx = side * Math.cos(fan[i]), dz = Math.sin(fan[i]);
+      const hip = [side * 0.16, 0.52, 0.08 + dz * 0.12];
+      const n = joints.length;
+      joints.push({
+        part: `leg${n}`, upper: `leg${n}u`, lower: `leg${n}l`,
+        hip: hip.map((v) => v * s),
+        knee: [hip[0] + dx * 0.42, 0.86, hip[2] + dz * 0.42].map((v) => v * s),
+        foot: [hip[0] + dx * 0.88, 0, hip[2] + dz * 0.88].map((v) => v * s),
+        set: (i + (side > 0 ? 1 : 0)) % 2,
+        front: i === 0,
+      });
+    }
+  }
+  return joints;
+}
+
+function spiderModel(s, joints) {
+  const pieces = [
+    part('abdomen', at(ellipsoidPoints(0.36 * s, 0.29 * s, 0.44 * s), 0, 0.56 * s, -0.46 * s)),
+    part('thorax', at(ellipsoidPoints(0.25 * s, 0.19 * s, 0.3 * s), 0, 0.5 * s, 0.1 * s)),
+    part('fangs', boxPoints(0.05 * s, 0.2 * s, 0.06 * s, -0.08 * s, 0.36 * s, 0.36 * s)),
+    part('fangs', boxPoints(0.05 * s, 0.2 * s, 0.06 * s, 0.08 * s, 0.36 * s, 0.36 * s)),
+  ];
+  // each leg is two segments, each on a bone of its own so the leg can step (see legs.js)
+  for (const j of joints) {
+    pieces.push(part(j.part, beam(j.hip, j.knee, 0.07 * s, 0.04 * s), j.upper), part(j.part, beam(j.knee, j.foot, 0.06 * s, 0.04 * s), j.lower));
+  }
+  return pieces;
+}
+
+/**
+ * A kind of spider. o: { kind, scale, hp, toughness, speed, sight, standoff,
+ * lunge, attack, stumps (its attack once the fangs are gone), bonus: { leg, abdomen, fangs }, icons,
+ * legTough (how much tougher than its body its legs are, volume for volume) }
+ */
+function spiderKind(o) {
+  const s = o.scale;
+  const joints = spiderJoints(s);
+  return {
+    kind: o.kind,
+    scale: s,
+    model: () => spiderModel(s, joints),
+    joints,
+    icons: o.icons,
+    hp: o.hp,
+    toughness: o.toughness,
+    partTough: Object.fromEntries([...SPIDER_LEGS.map((l) => [l, o.legTough]), ['thorax', 2.5], ['fangs', 4]]),
+    core: ['thorax', 'abdomen'],
+    flammable: 0.8,
+    // poor eyes, but it feels footsteps through the floor
+    sight: o.sight,
+    fov: 3.4,
+    hearing: 1.6,
+    eye: 0.6 * s,
+    top: 0.95 * s, // where the ? and ! go: just over its knees
+    speed: o.speed,
+    standoff: o.standoff,
+    lunge: o.lunge,
+    attack: o.attack,
+    limbs: {
+      thorax: { vital: true },
+      abdomen: { bonus: o.bonus.abdomen },
+      fangs: { bonus: o.bonus.fangs },
+      // a walking leg is no use once it can't reach the floor: lose the lower half of the shin and it's gone
+      ...Object.fromEntries(SPIDER_LEGS.map((l) => [l, { bonus: o.bonus.leg, keep: 0.8 }])),
+    },
+    vitalText: () => `The ${o.kind} is cut in two.`,
+    adapt(c) {
+      const legs = SPIDER_LEGS.filter((l) => !c.limbs[l].lost).length;
+      const msg = [];
+      const speed = legs <= 1 ? 0.25 : o.speed * (legs / 8) ** 1.4;
+      if (speed < c.speed - 1e-6) msg.push(legs <= 1 ? `The ${o.kind} can only twitch where it lies.` : `The ${o.kind} scuttles on ${legs} legs, slower.`);
+      c.speed = speed;
+      if (c.limbs.fangs.lost && c.attack !== o.stumps) {
+        c.attack = o.stumps;
+        msg.push('Its fangs are gone.');
+      }
+      return msg.join(' ');
+    },
+    chunkName(chunk) {
+      const p = mainPart(chunk);
+      return `severed ${o.kind} ${p.startsWith('leg') ? 'leg' : p === 'fangs' ? 'fang' : p}`;
+    },
+  };
+}
+
+/**
+ * The giant spider: its back is about head height and it is over four metres
+ * across the legs. Far too much of it to un-write, or even to slice through
+ * the body - but each leg is a target of its own.
+ */
+export const GIANT_SPIDER = spiderKind({
+  kind: 'giant spider',
+  scale: 2.2,
+  icons: [['/\\/\\(OO)/\\/\\'], ['M']],
+  hp: 90,
+  toughness: 260,
+  legTough: 2.5, // thick legs: at this size a slice through one is a lot of leg
+  speed: 3,
+  sight: 14,
+  standoff: 7,
+  lunge: 2.4,
+  attack: { reach: 3, damage: 7, windup: 0.9, rest: 5, text: 'The giant spider sinks its fangs into you.' },
+  stumps: { reach: 2.8, damage: 3, windup: 0.8, rest: 4.5, text: 'The giant spider batters you with the stumps of its fangs.' },
+  bonus: { leg: 8, abdomen: 30, fangs: 6 },
+});
+
+/** Its young: the same animal at a quarter of the bulk. Quick, fragile, and never alone. */
+export const SPIDERLING = spiderKind({
+  kind: 'spiderling',
+  scale: 1,
+  icons: [['/\\(oo)/\\'], ['m']],
+  hp: 16,
+  toughness: 260,
+  legTough: 5,
+  speed: 3.3,
+  sight: 10,
+  standoff: 5,
+  lunge: 2.6,
+  attack: { reach: 1.5, damage: 2, windup: 0.7, rest: 4, text: 'The spiderling bites you.' },
+  stumps: { reach: 1.3, damage: 1, windup: 0.6, rest: 3.5, text: 'The spiderling batters at you with its stumps.' },
+  bonus: { leg: 3, abdomen: 8, fangs: 2 },
+});
+
+/** The part most of a chunk is made of. */
+function mainPart(ent) {
+  const vol = {};
+  let best = 'piece';
+  for (const piece of ent.pieces) {
+    const p = piece.hull.part ?? 'piece';
+    vol[p] = (vol[p] ?? 0) + piece.hull.volume;
+    if (vol[p] > (vol[best] ?? 0)) best = p;
+  }
+  return best;
+}
+
+// ---- spawning ----------------------------------------------------------------------
+
+const yawQuat = (yaw) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
+const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+/** Put a creature in the world, feet at (x, y, z), facing `yaw` (0 = towards +z). */
+export function spawn(world, def, x, z, yaw = 0, y = 0, opts = {}) {
+  const ent = world.addConvex({
+    name: def.kind,
+    type: 'dynamic',
+    upright: true,
+    fine: true,
+    pieces: def.model(),
+    position: [x, y + 0.03, z],
+    rotation: yawQuat(yaw),
+    toughness: def.toughness,
+    partTough: def.partTough,
+    core: def.core,
+    flammable: def.flammable,
+    friction: 0.3,
+    icons: def.icons,
+    update: think,
+  });
+  const limbs = {};
+  for (const [name, limb] of Object.entries(def.limbs)) limbs[name] = { ...limb, volume: 0, lost: false };
+  for (const piece of ent.pieces) if (limbs[piece.hull.part]) limbs[piece.hull.part].volume += piece.hull.volume;
+  ent.creature = {
+    kind: def.kind, def, hp: def.hp, maxHp: def.hp, limbs,
+    speed: def.speed, attack: def.attack,
+    yaw, home: { x, y: y + 0.03, z }, homeYaw: yaw, sway: Math.random() * 6,
+    // what it knows: aware runs 0..1 while it is working out that you are there; awake = it has
+    asleep: !!opts.asleep, // sees nothing until something wakes it; it can still hear
+    aware: 0, awake: false, sees: false, seeT: Math.random() * SEE_EVERY, look: null, investigate: null, calmT: 0, alertT: 0,
+    // the hunt
+    goal: null, lostT: 0, phase: null, windup: 0, restT: 0, lungeT: 0, lungeLeft: 0, lungeDir: null, side: 1, sideT: 0,
+    panicT: 0, dead: false,
+  };
+  if (def.joints) addLegs(ent, world, def.joints, def.scale ?? 1);
+  world.game.combat.creatures.push(ent);
+  return ent;
+}
+
+// ---- what it knows ------------------------------------------------------------------
+
+/** It knows you are there. `shout` rouses the others within earshot too. */
+export function alert(ent, game, shout = true) {
+  const c = ent.creature;
+  if (c.dead || c.awake) return;
+  const pl = game.player.position;
+  c.awake = true;
+  c.asleep = false;
+  c.aware = 1;
+  c.alertT = 1.3;
+  if (c.def.shouts) game.fx.say(ent, c.def.shouts[(Math.random() * c.def.shouts.length) | 0], c.def.eye + 0.6);
+  c.goal = { x: pl.x, z: pl.z };
+  c.lostT = 0;
+  c.phase = null;
+  c.investigate = null;
+  c.lungeT = 2 + Math.random() * 1.5; // you get a moment before the first one comes in
+  c.restT = 0;
+  if (!shout) return;
+  game.say(`A ${c.kind} has noticed you.`, 3);
+  const t = ent.body.translation();
+  for (const other of game.combat.creatures) {
+    const o = other.body.translation();
+    if (other !== ent && Math.hypot(o.x - t.x, o.z - t.z) < ALERT) alert(other, game, false);
+  }
+}
+
+/**
+ * Something odd has happened to it or near it (oil on its back, a crash across
+ * the room): it grows warier and looks towards `at`. Enough of that and it is alert.
+ */
+export function disturb(ent, game, amount, at, investigate = false) {
+  const c = ent.creature;
+  if (c.dead || c.awake) return;
+  c.aware = Math.min(1, c.aware + amount);
+  if (c.asleep && c.aware > 0.5) c.asleep = false; // that woke it
+  c.look = { x: at.x, z: at.z };
+  if (investigate && amount > 0.3) {
+    // worth a look: it stays wary for as long as it is poking about
+    c.aware = Math.max(c.aware, 0.55);
+    c.investigate = c.look;
+    c.pokeT = 3;
+    c.seekT = 7; // ...and if it can't get there (a wall in the way), it gives up
+  }
+  if (c.aware >= 1) alert(ent, game);
+}
+
+const _from = { x: 0, y: 0, z: 0 };
+
+/** Look and listen (a few times a second). */
+function perceive(ent, c, world, t, dx, dz, dist, dy) {
+  const game = world.game;
+  const player = game.player;
+  const def = c.def;
+  const range = def.sight * (c.awake ? 1.6 : player.sneaking ? 0.7 : 1);
+  // until it knows about you it only sees what is in front of it
+  const inView = c.awake || (!c.asleep && (dist < SENSE || Math.abs(wrap(Math.atan2(dx, dz) - c.yaw)) < def.fov / 2));
+  c.sees = false;
+  if (inView && dist < range && Math.abs(dy) < 5) {
+    const e = player.eye;
+    _from.x = t.x; _from.y = t.y + def.eye; _from.z = t.z;
+    const d = { x: e.x - _from.x, y: e.y - _from.y, z: e.z - _from.z };
+    const len = Math.hypot(d.x, d.y, d.z) || 1;
+    d.x /= len; d.y /= len; d.z /= len;
+    // other creatures don't block the view
+    const hit = world.physics.castRay(
+      new world.R.Ray(_from, d), len, true, undefined, QUERY_SOLID, undefined, ent.body,
+      (col) => !world.entOf(col)?.creature,
+    );
+    c.sees = !hit;
+  }
+  if (c.awake) {
+    if (c.sees) c.goal = { x: player.position.x, z: player.position.z };
+    return;
+  }
+  let gain = 0;
+  if (c.sees) {
+    // noticing takes a moment: longer from far off, longer still if you are sneaking
+    const far = clamp((dist - 3) / Math.max(1, def.sight - 3), 0, 1);
+    gain += SEE_EVERY / ((0.35 + 1.9 * far) * (player.sneaking ? 1.8 : 1));
+  }
+  const loud = player.noise * def.hearing; // how far your footsteps carry to these ears
+  if (dist < loud) {
+    // footsteps: at once it knows something is there, and the nearer they are the sooner it knows what
+    c.aware = Math.max(c.aware, SUSPICIOUS + 0.1);
+    gain += SEE_EVERY * 2 * (1 - dist / loud);
+  }
+  if (gain > 0) {
+    c.aware = Math.min(1, c.aware + gain);
+    if (c.asleep && c.aware > 0.5) c.asleep = false;
+    c.look = { x: player.position.x, z: player.position.z };
+    if (c.aware >= 1) alert(ent, game);
+  } else if (!c.investigate) {
+    c.aware = Math.max(0, c.aware - SEE_EVERY * 0.2);
+  }
+}
+
+// ---- what it does -------------------------------------------------------------------
+
+function think(ent, dt, world) {
+  const c = ent.creature;
+  if (c.dead) return;
+  const game = world.game;
+  const body = ent.body;
+  const t = body.translation();
+  const pl = game.player.position;
+  const dx = pl.x - t.x, dz = pl.z - t.z;
+  const dist = Math.hypot(dx, dz);
+  const dy = pl.y - 0.8 - t.y; // player's feet against ours
+
+  if ((c.seeT -= dt) <= 0) {
+    c.seeT = SEE_EVERY;
+    perceive(ent, c, world, t, dx, dz, dist, dy);
+  }
+  c.alertT -= dt;
+
+  // each branch decides a velocity, a direction to face and how fast it may turn
+  const out = { vx: 0, vz: 0, face: null, turn: TURN };
+  if (ent.burn > 0) {
+    // on fire: no thought but running
+    if ((c.panicT -= dt) <= 0) { c.panicT = 0.4 + Math.random() * 0.4; c.panic = Math.random() * Math.PI * 2; }
+    const s = c.speed * 1.4;
+    out.vx = Math.sin(c.panic) * s; out.vz = Math.cos(c.panic) * s;
+    out.face = c.panic;
+    if (c.phase) { c.phase = null; c.windup = 0; game.combat.retint(ent); }
+    if (!c.awake) alert(ent, game);
+  } else if (c.awake) {
+    fight(ent, c, game, t, dx, dz, dist, dy, dt, out);
+  } else {
+    idle(c, game, t, dt, out);
+  }
+
+  const v = body.linvel();
+  body.setLinvel({ x: out.vx, y: v.y, z: out.vz }, true);
+  if (out.face !== null) {
+    const d = wrap(out.face - c.yaw);
+    c.yaw += clamp(d, -out.turn * dt, out.turn * dt);
+  }
+  body.setRotation(yawQuat(c.yaw), true);
+  body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+}
+
+/** Walk towards a point; returns true once there. */
+function walkTo(t, to, speed, out, near = 0.4) {
+  const gx = to.x - t.x, gz = to.z - t.z;
+  const gd = Math.hypot(gx, gz);
+  if (gd < near) return true;
+  out.vx = (gx / gd) * speed; out.vz = (gz / gd) * speed;
+  out.face = Math.atan2(gx, gz);
+  return false;
+}
+
+/** Not hunting: at its post, or looking into something, or on its way back. */
+function idle(c, game, t, dt, out) {
+  if (c.investigate) {
+    // it heard something worth the walk: go and see, stand about a bit, give up
+    out.turn = 1.6;
+    if (!walkTo(t, c.investigate, c.speed * 0.5, out, 1.6)) {
+      if ((c.seekT -= dt) <= 0) c.investigate = null;
+      return;
+    }
+    out.face = Math.atan2(c.look.x - t.x, c.look.z - t.z);
+    if ((c.pokeT -= dt) <= 0) c.investigate = null;
+  } else if (c.aware > SUSPICIOUS && c.look) {
+    // something's up: turn towards it, slowly
+    c.calmT = 2.5;
+    out.turn = 1.6;
+    out.face = Math.atan2(c.look.x - t.x, c.look.z - t.z);
+  } else if (c.calmT > 0) {
+    c.calmT -= dt; // stands a while longer, looking where it was looking
+  } else {
+    out.turn = 2.5;
+    if (walkTo(t, c.home, c.speed * 0.6, out, 0.5)) {
+      // at its post, glancing about (unless it is asleep)
+      out.turn = 0.8;
+      out.face = c.homeYaw + (c.asleep ? 0 : Math.sin(game.time * 0.7 + c.sway) * 0.45);
+    }
+  }
+}
+
+/**
+ * Hunting. It doesn't crowd you: it holds off at its standoff distance, circling
+ * a little, and every so often commits to a lunge - a warning, a dash in a
+ * straight line at where you were, a blow if it gets there - then backs off.
+ */
+function fight(ent, c, game, t, dx, dz, dist, dy, dt, out) {
+  const a = c.attack;
+  const def = c.def;
+  const toPlayer = Math.atan2(dx, dz);
+  const reachable = dist < a.reach && Math.abs(dy) < 1.6;
+
+  c.lostT = c.sees ? 0 : c.lostT + dt;
+  if (c.lostT > FORGET && !c.phase) {
+    // lost you: back to its post, still on edge
+    c.awake = false;
+    c.aware = 0.25;
+    c.look = null;
+    c.goal = null;
+    return;
+  }
+
+  if (c.phase === 'windup') {
+    out.face = toPlayer;
+    if ((c.windup -= dt) <= 0) {
+      const n = dist || 1;
+      c.phase = 'lunge';
+      c.lungeDir = { x: dx / n, z: dz / n };
+      c.lungeLeft = Math.min(1.2, (dist + 0.6) / (c.speed * def.lunge));
+    }
+    return;
+  }
+  if (c.phase === 'lunge') {
+    const s = c.speed * def.lunge;
+    out.vx = c.lungeDir.x * s; out.vz = c.lungeDir.z * s;
+    out.face = Math.atan2(c.lungeDir.x, c.lungeDir.z);
+    c.lungeLeft -= dt;
+    if (reachable) {
+      game.combat.hurtPlayer(a.damage, a.text);
+      c.phase = null;
+      c.restT = a.rest;
+      game.combat.retint(ent);
+    } else if (c.lungeLeft <= 0) {
+      c.phase = 'recover'; // missed: off balance for a moment
+      c.restT = 0.7;
+      game.combat.retint(ent);
+    }
+    return;
+  }
+  if (c.phase === 'recover') {
+    if ((c.restT -= dt) <= 0) { c.phase = null; c.restT = a.rest; }
+    return;
+  }
+
+  if (!c.sees) {
+    // go to where it last saw you
+    if (c.goal) walkTo(t, c.goal, c.speed, out);
+    return;
+  }
+  // a creature that can barely move can't hold much of a distance
+  const S = Math.min(def.standoff, a.reach + c.speed * 1.3);
+  const n = dist || 1;
+  const ux = dx / n, uz = dz / n;
+  let radial = 0;
+  if (dist > S + 0.5) radial = c.speed;
+  else if (dist < S - 0.5) radial = -c.speed * 0.85;
+  if ((c.sideT -= dt) <= 0) { c.sideT = 1.5 + Math.random() * 2.5; c.side = Math.random() < 0.5 ? -1 : 1; }
+  const around = dist < S + 1.5 ? c.side * c.speed * 0.35 : 0;
+  out.vx = ux * radial - uz * around;
+  out.vz = uz * radial + ux * around;
+  out.face = toPlayer;
+
+  c.restT -= dt;
+  if (dist < S + 1.5) c.lungeT -= dt;
+  if (c.restT <= 0 && c.lungeT <= 0 && game.time - game.combat.lastLunge > LUNGE_GAP) {
+    // they take turns
+    game.combat.lastLunge = game.time;
+    c.phase = 'windup';
+    c.windup = a.windup;
+    c.lungeT = 0.5 + Math.random() * 1.5;
+    game.combat.retint(ent);
+  }
+}

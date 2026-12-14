@@ -1,0 +1,63 @@
+# The old prisoner, in the cell next to the one the game starts in.
+# He can be talked to through the wall. Everything he says is a hint.
+
+name: the old prisoner
+
+[hello, hi, hey, who, anyone, there]
+> hidden
+A voice! Don't shout, they'll hear. New, are you? I've been in here since the old king.
+---
+Still here. I'm not going anywhere.
+
+[escape, out, free, leave, break, door]
+I'm too old for it. But you... you've the look of someone who can put a hand to the page.
+
+The bars are iron and iron is dear, but there isn't much of it. A thin cut costs little. Mind, they're set in the stone both ends.
+---
+Top and bottom, that's what I'd do. Or look at the boards.
+
+[bars, iron, lock, cage]
+Thin things are cheap to cut. One line near the lintel, one near the floor, and the middle has nothing left to hold it.
+
+[boards, board, wall, gap, hole, wood]
+There's a gap between your cell and the empty one north of it. They nailed boards over it when the mason ran off. The door of that cell hasn't shut in years.
+
+[guard, guards, goblin, goblins, jailer]
+Two at the post, up the passage. They never stop talking. Listen to them a while. You learn things.
+
+They hear running. They don't hear someone who goes bent double.
+---
+Two more in the mess hall beyond, dicing under the lamp.
+
+[listen, talk, talking, voices, hear]
+> after: guard
+> hidden
+Goblins can't keep a secret from each other, and they forget the walls are thin.
+
+[spider, spiders, cave, caves, den, web]
+Past the mess hall they dug into caves, and found out why nobody had before.
+
+It sleeps. It hears better than it sees. And the roof over its nest is all teeth: stone teeth, hanging by their roots.
+---
+I'd go round it, myself. There's always a crack that goes round.
+
+[magic, spell, spells, page, text, write]
+> hidden
+You can un-write what you can see. The more of a thing you take, the more it takes out of you. So take less.
+
+[fire, oil, burn, lamp]
+> hidden
+The store room's full of lamp oil. I'm only saying.
+
+[king, old, years, long, name]
+> hidden
+Long enough that I've stopped counting. Go on. One of us should see the sky.
+
+[dragon, wyrm]
+> hidden
+A dragon? Not in my day. Then again, my day was a while ago.
+
+[*]
+Eh? Speak up. No, don't. Speak clearly.
+---
+I didn't follow that. Ask me about the bars, or the guards, or what's in the caves.

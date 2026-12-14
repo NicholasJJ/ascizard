@@ -588,6 +588,7 @@ export class AsciiView {
             }
             who = eIds[a];
             far = eDep[a];
+            col = color[who]; // a thing's outline is in its own ink (burning, oiled, about to strike...)
             if (b >= 0 && eCnt[b] >= 2) {
               under = eIds[b];
               underFar = eDep[b];
@@ -605,10 +606,12 @@ export class AsciiView {
               const steep = !!(flags[own] & FLAG.TERRAIN) && this._steep(mid);
               let mark = 0;
               col = COLOR.DIM;
-              if (this.ground === 'contours') { mark = this._contour(cx, cy, own, d); col = COLOR.FAINT; }
-              else if (this.ground === 'full') mark = this._texture(cx, cy, d, own, steep);
+              // a built floor is flat: contour lines would say nothing, so it keeps its dots
+              const mode = this.ground === 'contours' && !(flags[own] & FLAG.TERRAIN) ? 'dots' : this.ground;
+              if (mode === 'contours') { mark = this._contour(cx, cy, own, d); col = COLOR.FAINT; }
+              else if (mode === 'full') mark = this._texture(cx, cy, d, own, steep);
               else if (steep) { mark = this._hatch(cx, cy, d); col = COLOR.SOFT; }
-              else if (this.ground === 'grass') mark = this._grass(cx, cy, d, own);
+              else if (mode === 'grass') mark = this._grass(cx, cy, d, own);
               else if (flags[own] & FLAG.DOTS && this._dot(cx, cy, d)) mark = CH.DOT;
               if (mark && mark !== CH.SPACE) ch = mark;
             }

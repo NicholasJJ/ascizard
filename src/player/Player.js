@@ -8,6 +8,10 @@ const RADIUS = 0.3;
 const EYE = 0.62; // above the capsule centre
 const SPEED = 6;
 const RUN = 2.3; // speed multiplier while sprinting
+const SNEAK = 0.42; // ...and while sneaking
+const CROUCH = 0.4; // how far the eye drops when sneaking
+// How far footsteps carry (metres): creatures within this range hear you coming.
+const NOISE = { sneak: 1, walk: 4.5, run: 10 };
 const JUMP = 6.5;
 const GRAVITY = 20;
 
@@ -33,6 +37,9 @@ export class Player {
     this.pitch = 0;
     this.vy = 0;
     this.grounded = false;
+    this.sneaking = false; // slow and quiet, and harder to see
+    this.noise = 0; // how far the noise being made right now carries
+    this.crouch = 0; // 0 = standing, 1 = fully crouched (eases towards `sneaking`)
     camera.rotation.order = 'YXZ';
     this.updateCamera();
   }
@@ -54,7 +61,9 @@ export class Player {
     if (this.grounded && input.jump) this.vy = JUMP;
     this.vy -= GRAVITY * dt;
 
-    const speed = SPEED * (input.sprint ? RUN : 1);
+    const speed = SPEED * (this.sneaking ? SNEAK : input.sprint ? RUN : 1);
+    this.noise = len < 0.1 || !this.grounded ? 0 : this.sneaking ? NOISE.sneak : input.sprint ? NOISE.run : NOISE.walk;
+    this.crouch += ((this.sneaking ? 1 : 0) - this.crouch) * Math.min(1, dt * 10);
     const want = { x: mx * speed * dt, y: this.vy * dt, z: mz * speed * dt };
     this.cc.computeColliderMovement(this.collider, want, undefined, QUERY_SOLID);
     const got = this.cc.computedMovement();
@@ -64,13 +73,21 @@ export class Player {
     this.body.setNextKinematicTranslation({ x: p.x + got.x, y: p.y + got.y, z: p.z + got.z });
   }
 
+  /** Put the player's feet at a point (respawning). */
+  moveTo(p) {
+    const at = { x: p.x, y: p.y + HALF_HEIGHT + RADIUS + 0.05, z: p.z };
+    this.body.setTranslation(at, true);
+    this.body.setNextKinematicTranslation(at);
+    this.vy = 0;
+  }
+
   get position() {
     return this.body.translation();
   }
 
   get eye() {
     const p = this.body.translation();
-    return { x: p.x, y: p.y + EYE, z: p.z };
+    return { x: p.x, y: p.y + EYE - CROUCH * this.crouch, z: p.z };
   }
 
   updateCamera() {

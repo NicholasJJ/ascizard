@@ -1,4 +1,6 @@
-# The peddler, on the other side of the door of the wizard's house (see src/page/Home.js).
+# The peddler, leaning on the wall beside the bars of the dungeon cell the game begins in
+# (see src/page/Home.js). He is too sick to leave, but he sells what the wizard
+# needs to, and has a map to give once the wizard can walk.
 # Topics with "> buy:" are purchases: the answers are what is said on the
 # first purchase, the second, and so on; "> else:" is said when the player
 # cannot afford it, "> gone:" when there are no more, and "> quote:" when the
@@ -9,7 +11,7 @@ name: the peddler
 
 [hello, hi, hey, who, yes, what]
 > hidden
-Ah, someone IS in there. I could hear dripping. Is that foo?
+Ah, they've put someone in that cell. I could hear dripping. Is that foo?
 
 I take foo, and you get things. You'll want eyes first, I should think. You sound like someone without any.
 ---
@@ -29,7 +31,7 @@ A bigger jar. And foo generation management, if you're curious where all that fo
 
 [wares, sell, buy, goods, trade, stock, things, got]
 > needs: bought-cave
-Jars. And legs, for a great deal of foo. Everything else you'll have to find up there.
+Jars. And legs, for a great deal of foo. You'll want the legs. Nobody walks out of here without them.
 
 [price, cost, much, money]
 Eyes {eyes}. A jar {jar}. Management {cave}. Legs {legs}. You have {foo}, by the sound of it.
@@ -39,16 +41,16 @@ Eyes {eyes}. A jar {jar}. Management {cave}. Legs {legs}. You have {foo}, by the
 > else: Eyes are {cost} foo. You've {foo}. Keep dripping.
 > gone: You have two. That's the usual number.
 > quote: {cost} foo the pair.
-There. One pair, through the slot. Put them in the front.
+There. One pair, through the bars. Put them in the front.
 
-See the jar? See the door? That's me, behind the door.
+See the jar? See the bars? I'm round the side of them, against the wall. I don't stand much.
 
 [jar, bigger, storage, bottle]
 > buy: jar
 > else: A jar is {cost} foo, and I count {foo} in there. You are {short} short.
 > gone: That was my biggest jar. Any bigger is a room.
 > quote: The next jar is {cost} foo.
-There. Pushed it through the slot. Don't ask how.
+There. Passed it through the bars. Don't ask how.
 
 That one holds {holds}.
 ---
@@ -68,15 +70,36 @@ Done. Foo generation management. There's a button for it now, up by your foo.
 
 It shows you where the foo comes from. There's more up there than ever comes down. Dirt is only writing: select some and delete it.
 
-[legs, leg, walk, mobility, move, out]
+[legs, leg, walk, mobility, move]
 > needs: bought-cave
 > buy: legs
 > else: Legs are {cost} foo. You have {foo}. You'll need a bigger jar, and a better drip.
 > gone: You've legs already. Use them.
 > quote: {cost} foo. They're good legs.
-Two legs, one after the other, through the slot. Mind how you go.
+Two legs, one after the other, through the bars. Mind how you go.
 
-You'll be as strong out here as your cups are fed in there. I'll get the door.
+Now listen. I'm too sick to walk out of this place. You aren't. Ask me about the island.
+
+[island, wealth, treasure, map, gold, fortune, money, rich]
+> needs: bought-legs
+> sets: has-map
+I did well, before the cough. All of it is on an island, buried, and I'll not live to dig it up.
+
+Here. The map. Through the bars it goes. Take what's there and pay off the Goblin Don with it, or his lot will only throw you in a hole like this one again.
+---
+You have the map. The island, then the Don. In that order.
+
+[goblin don, the don, don, goblin, goblins, guard, guards, debt, owe]
+> after: hello
+The Goblin Don. You owe him, same as everyone down here owes him. That's what the cell is for.
+
+Pay him what he says you owe and he forgets your face. There's no other way he forgets it.
+
+[sick, ill, cough, leave, come, escape, help, free]
+> after: hello
+Too sick to go anywhere. I lean on this wall and I sell what I have left.
+
+You, though. Those bars are iron and I've no key, but iron is only writing. You know what's done with writing, once you can reach it.
 
 [stone, boulder, slab, hard, tab, slide, indent, push]
 > needs: bought-cave
@@ -91,10 +114,10 @@ Costs you foo to rub it out, so rub out as little as you can. The basins up ther
 
 And mind the cups. What falls in a cup is gone, but it's the making of you: the faster a cup is fed, the more of you there is.
 
-[door, wall, outside, slot]
+[bars, bar, door, iron, wall, outside, locked, key]
 > hidden
 > after: hello
-It's a door with a slot in it. I'm on the other side. It opens for people with legs.
+Iron, set in the stone top and bottom, and I've no key. Rub them all out and it'll take more magic than you have. Cut each one through at both ends and it only has to fall over.
 
 [*]
 Didn't catch that. It's a thick wall.

@@ -8,11 +8,21 @@ import { Player } from './player/Player.js';
 import { Editor } from './edit/Editor.js';
 import { Spells, GLYPHS } from './spells.js';
 import { Dialogue } from './dialogue/Dialogue.js';
+import { Combat } from './combat/Combat.js';
+import { Fire } from './combat/Fire.js';
+import { Fx } from './combat/Fx.js';
 import { buildDemo } from './level/demo.js';
 import { buildVillage } from './level/village.js';
+import { buildDungeon } from './level/dungeon.js';
+import { buildEscape } from './level/escape.js';
+import { Home } from './page/Home.js';
 
-// ?scene=demo for the spell sandbox; the village is the visual test scene
-const SCENES = { village: buildVillage, demo: buildDemo };
+// ?scene=dungeon (the default): a crawl to try combat in. ?scene=village: the
+// visual test scene, with people to talk to. ?scene=demo: the spell sandbox.
+// N in walk mode steps through them. The dungeon is where the game really
+// begins: rooted in its first cell, in front of a jar and a door (see
+// page/Home.js, which also lists the ?at= cheats for skipping ahead).
+const SCENES = { dungeon: buildDungeon, escape: buildEscape, village: buildVillage, demo: buildDemo };
 
 const STEP = 1 / 60;
 const LOOK = 0.0023;
@@ -23,7 +33,7 @@ class Game {
     this.glyphs = new Set();
     this.flags = new Set(); // things that have happened or been heard; dialogue scripts test and set these
     this.water = [];
-    this.wounds = 0;
+    this.quote = null; // what erasing / indenting the selection would cost right now
     this.msg = '';
     this.msgT = 0;
     this.keys = new Set();
@@ -48,15 +58,23 @@ class Game {
     this.spells = new Spells(this);
     this.editor = new Editor(this);
     this.dialogue = new Dialogue(this);
+    this.fx = new Fx(this);
+    this.combat = new Combat(this);
+    this.fire = new Fire(this);
     const scene = new URLSearchParams(location.search).get('scene');
-    const info = (SCENES[scene] ?? buildVillage)(this.world, this) ?? {};
-    this.player = new Player(this.world, this.camera, info.start, info.yaw ?? 0);
+    this.scene = SCENES[scene] ? scene : 'dungeon';
+    const info = SCENES[this.scene](this.world, this) ?? {};
+    this.start = info.start ?? { x: 0, y: 0, z: 0 };
+    this.player = new Player(this.world, this.camera, this.start, info.yaw ?? 0);
+    // the house: the foo economy, the shop and the cave button
+    this.home = info.home && Home.wanted() ? new Home(this, info.home) : null;
     this.bind();
     this.say(info.intro ?? 'You know two spells of un-writing: erase and indent. Find glyphs to write with.', 9);
     requestAnimationFrame((t) => this.frame(t));
   }
 
   say(msg, seconds = 5) {
+    this.said = (this.said ?? 0) + 1;
     this.msg = msg;
     this.msgT = seconds;
   }
@@ -67,12 +85,24 @@ class Game {
   }
 
   onHit() {
-    this.wounds++;
-    this.say('An arrow finds you!', 3);
+    this.combat.hurtPlayer(3, 'An arrow finds you!');
+  }
+
+  /** How pale the selection is drawn: 0 = erasing it is free, 1 = it would take all the magic there is (or more). */
+  selectionTone() {
+    const cost = this.quote?.erase ?? 0;
+    if (cost < 0.005) return 0;
+    return Math.min(1, cost / Math.max(this.combat.magic, 0.01));
+  }
+
+  nextScene() {
+    const names = Object.keys(SCENES);
+    location.search = `?scene=${names[(names.indexOf(this.scene) + 1) % names.length]}`;
   }
 
   setMode(mode) {
     if (mode === this.mode) return;
+    if (mode === 'walk' && this.home?.rooted) return; // no legs yet
     this.mode = mode;
     this.keys.clear();
     this.editor.dragging = false;
@@ -114,6 +144,7 @@ class Game {
     const { canvas } = this;
     window.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey) return;
+      if (this.mode === 'cave') return; // looking at the cave: it has the keyboard (see page/Home.js)
       if (this.mode === 'edit') {
         if (this.editor.key(e)) e.preventDefault();
         return;
@@ -125,6 +156,11 @@ class Game {
       }
       if (e.code === 'KeyG') this.cycleGround();
       if (e.code === 'KeyH') this.toggleShadows();
+      if (e.code === 'KeyN') this.nextScene();
+      if (e.code === 'KeyC') {
+        this.player.sneaking = !this.player.sneaking;
+        this.say(this.player.sneaking ? 'You crouch, and go quietly.' : 'You stand up.', 2);
+      }
       this.keys.add(e.code);
       if (e.code === 'Space' || e.code === 'Tab' || e.code.startsWith('Arrow')) e.preventDefault();
     });
@@ -169,6 +205,7 @@ class Game {
   advance(dt) {
     this.time += dt;
     this.msgT -= dt;
+    if (this.home?.advance(dt)) return; // the cave is the whole screen while it is open
     if (this.mode === 'walk') {
       const k = this.keys;
       const turn = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0);
@@ -184,13 +221,21 @@ class Game {
       steps++;
     }
     if (steps === 6) this.acc = 0;
+    this.combat.update(dt);
+    this.fire.update(dt);
+    this.fx.update(dt);
     this.world.sync();
     this.player.updateCamera();
     this.view.render();
     // Edits still in their coyote time are drawn as plain text over the view;
     // once it runs out the world is changed and re-rendered to match.
     if (this.spells.update(dt)) this.view.render();
+    this.home?.overlay(); // the words that are always there
     this.spells.overlay(this.screen);
+    this.fx.overlay(this.screen);
+    this.combat.overlay(this.screen);
+    if (this.combat.flash > 0) this.wince();
+    this.price();
     this.dialogue.update(dt);
     this.dialogue.overlay(this.screen);
     this.drawHud();
@@ -198,30 +243,74 @@ class Game {
     this.screen.draw();
   }
 
+  /** Being hurt darkens the edges of the page for a moment. */
+  wince() {
+    const { shade } = this.screen;
+    for (let r = 0; r < VIEW_ROWS; r++) {
+      const edge = r < 2 || r >= VIEW_ROWS - 2 ? COLS : 4;
+      shade.fill(1, r * COLS, r * COLS + edge);
+      shade.fill(1, (r + 1) * COLS - edge, (r + 1) * COLS);
+    }
+  }
+
+  /** Keep `quote` up to date while editing: on every change of selection, and a few times a second besides. */
+  price() {
+    if (this.mode !== 'edit') { this.quote = null; this._quoteKey = ''; return; }
+    const rect = this.editor.rect;
+    const key = `${rect.c0},${rect.r0},${rect.c1},${rect.r1}`;
+    if (key === this._quoteKey && --this._quoteAge > 0) return;
+    this._quoteKey = key;
+    this._quoteAge = 6;
+    this.quote = this.spells.quote(rect);
+  }
+
   drawHud() {
+    if (this.home?.hud()) return; // no HUD until there are legs
     const s = this.screen;
     const top = VIEW_ROWS;
+    const { combat } = this;
     s.clearRows(top, ROWS - 1);
     s.write(0, top, '='.repeat(COLS), COLOR.SOFT);
 
-    const glyphs = this.glyphs.size ? [...this.glyphs].join(' ') : '(none yet)';
-    let status = ` [${this.mode.toUpperCase()}]  glyphs: ${glyphs}   wounds: ${this.wounds}   ground: ${this.view.ground}   shadows: ${this.view.shadows ? 'on' : 'off'}`;
+    let x = 1;
+    const put = (text, color = COLOR.INK) => { s.write(x, top + 1, text, color); x += text.length; };
+    const bar = (v, max, n = 10) => {
+      const k = Math.max(0, Math.min(n, Math.round((v / max) * n)));
+      return `[${'='.repeat(k)}${'-'.repeat(n - k)}]`;
+    };
+    put(`[${this.mode === 'walk' && this.player.sneaking ? 'SNEAK' : this.mode.toUpperCase()}] `);
+    put(`HP ${bar(combat.hp, combat.maxHp)} ${String(Math.max(0, Math.ceil(combat.hp))).padStart(2)}`, COLOR.DANGER);
+    put(`  MP ${bar(combat.magic, combat.maxMagic)} ${String(Math.floor(combat.magic)).padStart(2)}`, COLOR.WATER);
+    put(`  glyphs: ${this.glyphs.size ? [...this.glyphs].join(' ') : '(none yet)'}`);
+    const exposure = combat.exposure;
+    if (exposure) put(`  ${exposure}`, exposure === 'hunted' ? COLOR.DANGER : exposure === 'noticed' ? COLOR.INK : COLOR.SOFT);
     const partner = this.dialogue.partnerName;
-    if (partner) status += `   talking to: ${partner}`;
+    if (partner) put(`  talking to: ${partner}`, COLOR.VOICE);
     if (this.mode === 'edit') {
+      const q = this.quote;
+      if (q && (q.erase > 0.005 || q.indent > 0.005)) {
+        const show = (v) => (v < 0.05 ? '0' : v < 10 ? v.toFixed(1) : String(Math.round(v)));
+        put('  erase ', COLOR.SOFT);
+        put(show(q.erase), q.erase > combat.magic ? COLOR.DANGER : COLOR.INK);
+        put(' | tab ', COLOR.SOFT);
+        put(show(q.indent), q.indent > combat.magic ? COLOR.DANGER : COLOR.INK);
+      }
       const { c, r } = this.editor.caret;
       const ent = this.world.get(this.view.owner[r * COLS + c]);
-      if (ent) {
-        const e = this.view.extents().get(ent.id);
-        status += `   under caret: ${ent.name}${e ? ` (${e.lines} line${e.lines === 1 ? '' : 's'} tall)` : ''}`;
+      if (ent && !ent.backdrop) {
+        let what = ent.name;
+        const cr = ent.creature;
+        if (cr && !cr.dead) what += ` ${Math.max(1, Math.ceil(cr.hp))}/${cr.maxHp}`;
+        if (ent.burn > 0) what += ', burning';
+        else if (ent.oil > 0) what += ', oiled';
+        put(`  ${what}`, COLOR.SOFT);
       }
     }
-    s.write(0, top + 1, status.slice(0, COLS));
     if (this.msgT > 0) s.write(1, top + 2, `> ${this.msg}`.slice(0, COLS - 2));
     else {
       const help = this.mode === 'walk'
-        ? 'WASD move (Shift run) | mouse/arrows look | Space jump | E edit the text | G ground style | H shadows'
-        : 'click, then: type words + Enter to speak | Del erase | Tab / Shift+Tab indent | type a glyph | Esc walk';
+        ? 'WASD move (Shift run, C sneak) | mouse/arrows look | Space jump | E edit the text | N next scene'
+        : 'drag to select | Del erase | Tab indent | write # water ~ oil ^ fire bolt @ stone | words+Enter speak | Esc walk';
       s.write(1, top + 2, help, COLOR.SOFT);
     }
   }

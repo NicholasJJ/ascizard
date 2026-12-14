@@ -1,19 +1,28 @@
-// Home: the game's opening, played in the wizard's house (level/house.js).
+// Home: the game's opening, played in the first cell of the dungeon
+// (level/cell.js furnishes it).
 //
 // The wizard starts rooted to the spot, facing a wall. Orbs of foo drip from a
-// spout in the ceiling into a jar; a peddler behind the door sells things for
-// foo, bought by talking. The house is real 3D from the first frame, but:
+// spout in the ceiling into a jar; a sick peddler outside the cell door sells
+// things for foo, bought by talking. The cell is real 3D from the first frame, but:
 //
 //  - until the player buys eyes, the view isn't drawn at all: the game is only
 //    its words ("You have 3 foo.");
 //  - until they buy legs, nothing moves the view, so it reads as a flat
-//    drawing. Legs open the door, bring in the rest of the HUD, and let go.
+//    drawing. Legs bring in the rest of the HUD and let go. The cell stays
+//    shut: getting through its bars is the first thing to do with the legs.
+//    Until then typed magic does nothing to the world either (see _rootSpells).
 //
 // "You have N foo" and the lines under it are part of the UI, and stay where
 // they are for the rest of the game. So does the cave button, which swaps the
 // screen for the 2D cave (CaveScreen.js) from wherever the player is.
+//
+// Cheats, in the address (each is taken off again once used, so a reload
+// carries on from the save):
+//   ?reset      start over
+//   ?at=NAME    start over and skip ahead to a point in the opening: see STAGES
+//   ?foo=N      have N foo (as much as the jar holds)
+//   ?home=off   no opening at all: the dungeon as a plain test scene
 import { COLS, ROWS, VIEW_ROWS, COLOR } from '../config.js';
-import { boxPoints } from '../world/shapes.js';
 import { GROUP, groups } from '../world/World.js';
 import { Economy, ITEMS } from './economy.js';
 import { Cave } from './cave.js';
@@ -31,8 +40,28 @@ const TEXT_C = 2;
 const ASKS_PRICE = /\b(how much|price|cost|what does|what do)\b/i;
 const BUTTON = '[ cave ]';
 
+/**
+ * ?at=NAME: points in the opening that can be skipped to. Each one includes
+ * everything before it.
+ */
+const STAGES = {
+  start: 'nothing yet: only words',
+  knock: 'five foo, and the peddler knocking',
+  eyes: 'eyes bought: the cell can be seen',
+  cave: 'a bigger jar and the cave button',
+  dug: 'both basins dug through to the jar',
+  cups: 'all three stat cups fed, the biggest jar, and enough foo for legs',
+  legs: 'legs bought: free to walk, still locked in',
+  out: 'holding the map, standing in the passage outside the cell',
+};
+
 export class Home {
-  /** @param site what level/house.js built: { door, doorAt, peddler, jar: { x, y (what it stands on), back }, spout: { x, y, z } } */
+  /** Is the opening wanted at all? (?home=off plays the scene without it.) */
+  static wanted() {
+    return new URLSearchParams(location.search).get('home') !== 'off';
+  }
+
+  /** @param site what level/cell.js built: { frame, peddler, knockAt, jar: { u, y }, spout: { u, y, v }, stand, outside } */
   constructor(game, site) {
     this.game = game;
     this.site = site;
@@ -45,20 +74,33 @@ export class Home {
     this.saveT = SAVE_EVERY;
     this.button = null; // where the cave button was last drawn: { c, r, w }
     this.before = 'edit'; // the mode to go back to from the cave
+    this.refusedT = 0; // seconds left to say that magic doesn't work yet
     try { this.storage = window.localStorage; } catch { this.storage = null; }
-    // ?reset starts over (and is taken off the address, so a reload doesn't start over again)
     const query = new URLSearchParams(location.search);
-    if (query.has('reset')) {
+    const at = query.get('at'), foo = query.get('foo');
+    if (query.has('reset') || at !== null) {
       try { this.storage?.removeItem(SAVE_KEY); } catch { /* nothing to reset */ }
-      query.delete('reset');
-      history.replaceState(null, '', `${location.pathname}?${query}`);
     }
     this.load();
     this.screen = new CaveScreen({ econ: this.econ, cave: this.cave });
-    this.buildJar();
     site.peddler.respond = (topic, lines, said) => this.respond(topic, lines, said);
-    if (this.legs) game.world.remove(site.door);
-    else game.mode = 'edit'; // rooted: all there is to do is type
+    if (at !== null) this.skipTo(at);
+    if (foo !== null && Number.isFinite(+foo)) this.econ.foo = Math.max(0, Math.min(this.econ.capacity, Math.floor(+foo)));
+    if (query.has('reset') || at !== null || foo !== null) {
+      // cheats are used once: off the address they come, so a reload carries on from the save
+      for (const key of ['reset', 'at', 'foo']) query.delete(key);
+      history.replaceState(null, '', `${location.pathname}${[...query].length ? `?${query}` : ''}`);
+      this.save();
+    }
+    this.buildJar();
+    if (this.rooted) {
+      // rooted: square on to the wall, and all there is to do is type
+      game.player.moveTo(site.stand);
+      game.player.yaw = site.frame.yaw;
+      game.player.pitch = 0;
+      game.mode = 'edit';
+    }
+    this._rootSpells();
     this.bind();
   }
 
@@ -68,6 +110,23 @@ export class Home {
   get rooted() { return !this.legs; }
   get inCave() { return this.game.mode === 'cave'; }
   get stats() { return statsFromRates(this.cave.rates()); }
+
+  /**
+   * Until the wizard has legs, typed magic does not reach the world: erasing,
+   * indenting and writing glyphs are all refused. (Words still work: speech is
+   * not a spell. And the cave is edited with foo, not magic.)
+   */
+  _rootSpells() {
+    const { spells } = this.game;
+    for (const verb of ['erase', 'indent', 'write']) {
+      const cast = spells[verb].bind(spells);
+      spells[verb] = (...args) => {
+        if (!this.rooted) return cast(...args);
+        this.refusedT = 3.5;
+        return false;
+      };
+    }
+  }
 
   // ---- saving -----------------------------------------------------------------
 
@@ -85,22 +144,69 @@ export class Home {
     for (const f of data.flags ?? []) this.flags.add(f);
   }
 
+  /** The ?at= cheat: put the game at a named point in the opening (see STAGES). */
+  skipTo(name) {
+    const order = Object.keys(STAGES);
+    const n = order.indexOf(name);
+    if (n < 0) {
+      this.notice = `?at= takes one of: ${order.join(', ')}.`; // said on the first frame, after the scene's own greeting
+      return;
+    }
+    const { econ, cave, flags, game, site } = this;
+    const reached = (stage) => n >= order.indexOf(stage);
+    const own = (id, count = 1) => { econ.owned[id] = count; flags.add(`bought-${id}`); };
+    const settle = (seconds) => { for (let t = 0; t < seconds; t += 1 / 22) cave.step(); cave.take(); };
+    if (reached('knock')) { econ.earned = 5; econ.foo = 5; flags.add('knocked'); }
+    if (reached('eyes')) { own('eyes'); flags.add('peddler-met'); flags.add('peddler.hello'); econ.foo = 8; }
+    if (reached('cave')) { own('jar', 1); own('cave'); flags.add('seen-full'); econ.foo = 30; }
+    if (reached('dug')) {
+      // the two short digs that let the basins down to the jar
+      flags.add('seen-cave');
+      own('jar', 2);
+      cave.erase(26, 55, 35, 55);
+      cave.erase(55, 24, 69, 24);
+      settle(20);
+      econ.foo = 100;
+    }
+    if (reached('cups')) {
+      // each spring dug down to its cup, with the slab of stone between slid aside
+      for (const x of [48, 68, 88]) {
+        cave.erase(x, 64, x, 67);
+        cave.erase(x + 11, 68, x + 11, 68);
+        settle(1);
+        cave.slide(cave.planSlide(x, 68, x, 68, 1), 1);
+        cave.erase(x, 69, x, 72);
+      }
+      settle(40);
+      own('jar', 4);
+      econ.foo = econ.capacity;
+    }
+    if (reached('legs')) own('legs');
+    if (reached('out')) {
+      flags.add('has-map');
+      game.player.moveTo(site.outside);
+      game.player.yaw = site.frame.yaw + Math.PI; // looking back at the cell
+    }
+    econ.earned = Math.max(econ.earned, econ.foo);
+  }
+
   // ---- the jar and the orbs ---------------------------------------------------
 
   /** (Re)build the jar for the size that is owned: two sides and a base against the wall, and an unseen pane across the front. */
   buildJar() {
     const { world } = this.game;
-    const { x, y: y0, back } = this.site.jar;
+    const { frame } = this.site;
+    const { u, y: y0 } = this.site.jar;
     const level = this.econ.owned.jar;
     if (this.jar) for (const ent of this.jar.ents) world.remove(ent);
     const w = 0.42 + 0.05 * level, h = 0.32 + 0.06 * level; // the biggest holds about ninety orbs when full
-    const z = back + JAR_DEEP / 2;
+    const side = (du) => frame.box(JAR_THICK, h + JAR_THICK, JAR_DEEP, u + du, y0 + (h + JAR_THICK) / 2, JAR_DEEP / 2);
     const body = world.addConvex({
       name: 'the jar',
       pieces: [
-        boxPoints(JAR_THICK, h + JAR_THICK, JAR_DEEP, x - w / 2 - JAR_THICK / 2, y0 + (h + JAR_THICK) / 2, z),
-        boxPoints(JAR_THICK, h + JAR_THICK, JAR_DEEP, x + w / 2 + JAR_THICK / 2, y0 + (h + JAR_THICK) / 2, z),
-        boxPoints(w + 2 * JAR_THICK, JAR_THICK, JAR_DEEP, x, y0 + JAR_THICK / 2, z),
+        side(-w / 2 - JAR_THICK / 2),
+        side(w / 2 + JAR_THICK / 2),
+        frame.box(w + 2 * JAR_THICK, JAR_THICK, JAR_DEEP, u, y0 + JAR_THICK / 2, JAR_DEEP / 2),
       ],
       sliceable: false,
       backdrop: true,
@@ -108,7 +214,7 @@ export class Home {
     // the front of the jar: it holds the orbs in, but is never drawn, so the view looks straight in
     const pane = world.addConvex({
       name: 'the jar',
-      pieces: [boxPoints(w + 2 * JAR_THICK, h + JAR_THICK, 0.03, x, y0 + (h + JAR_THICK) / 2, back + JAR_DEEP + 0.015)],
+      pieces: [frame.box(w + 2 * JAR_THICK, h + JAR_THICK, 0.03, u, y0 + (h + JAR_THICK) / 2, JAR_DEEP + 0.015)],
       sliceable: false,
       backdrop: true,
     });
@@ -125,14 +231,16 @@ export class Home {
     return Math.max(1, Math.round((foo / capacity) * this.jar.max));
   }
 
-  addOrb(x, y, z, state) {
+  /** Drop an orb at a point given on the wall (see wallFrame in level/cell.js). */
+  addOrb(u, y, v, state) {
+    const at = this.site.frame.world(u, y, v);
     const ent = this.game.world.addBall({
       name: 'foo',
       radius: ORB_R,
       glyph: 'o',
       visualScale: 1.2,
       color: COLOR.INK,
-      position: [x, y, z],
+      position: [at.x, at.y, at.z],
       linvel: { x: 0, y: -1.5, z: 0 },
       friction: 0.3,
       damping: 0.3,
@@ -148,8 +256,11 @@ export class Home {
 
   updateOrbs(dt) {
     const { econ, jar, site } = this;
-    const { x: jx, y: jy, back } = site.jar;
-    const inJar = (p) => Math.abs(p.x - jx) < jar.w / 2 && p.y > jy && p.y < jy + jar.h + JAR_THICK && p.z < back + JAR_DEEP + 0.05;
+    const { u: ju, y: jy } = site.jar;
+    const inJar = (p) => {
+      const q = site.frame.local(p);
+      return Math.abs(q.u - ju) < jar.w / 2 && p.y > jy && p.y < jy + jar.h + JAR_THICK && q.v < JAR_DEEP + 0.05;
+    };
 
     for (const orb of this.orbs) {
       const p = orb.ent.body.translation();
@@ -175,7 +286,7 @@ export class Home {
     if (pile.length < target && this.orbs.length < MAX_ORBS && (this.fillT -= dt) <= 0) {
       // fewer than there should be (a saved game, a bigger jar, or foo counted while the cave was open): top it up
       this.fillT = 0.03;
-      this.addOrb(jx + (Math.random() - 0.5) * (jar.w - 3 * ORB_R), jy + jar.h, back + JAR_DEEP / 2, 'pile');
+      this.addOrb(ju + (Math.random() - 0.5) * (jar.w - 3 * ORB_R), jy + jar.h, JAR_DEEP / 2, 'pile');
     }
     this.orbs = this.orbs.filter((o) => o.state !== 'gone');
   }
@@ -207,12 +318,11 @@ export class Home {
   }
 
   bought(id) {
-    const { game, site } = this;
+    const { game } = this;
     if (id === 'jar') this.buildJar();
     if (id === 'legs') {
-      game.world.remove(site.door);
       this.applyStats(true);
-      game.say('The door swings open. Esc lets go of the words: then WASD walks, the mouse looks, and E writes again.', 14);
+      game.say('You can walk, and your magic reaches the world. Esc lets go of the words: WASD walks, the mouse looks, E writes again.', 14);
     }
     this.save();
   }
@@ -292,6 +402,8 @@ export class Home {
   advance(dt) {
     const { game, econ, cave, site, flags } = this;
     this.time += dt;
+    this.refusedT -= dt;
+    if (this.notice) { game.say(this.notice, 14); this.notice = null; }
     cave.update(dt);
     if ((this.saveT -= dt) <= 0) { this.saveT = SAVE_EVERY; this.save(); }
     if (econ.full) flags.add('seen-full');
@@ -302,19 +414,28 @@ export class Home {
 
     const dropped = cave.take();
     if (this.inCave) {
-      // the house stands still while the cave is being looked at: foo is counted, not dropped
+      // the cell stands still while the cave is being looked at: foo is counted, not dropped
       for (let n = dropped; n > 0; n--) econ.catch();
       this.screen.update(dt);
       this.screen.draw(game.screen);
       game.screen.draw();
       return true;
     }
-    const { x, y, z } = site.spout;
+    const { u, y, v } = site.spout;
     for (let n = 0; n < dropped; n++) {
       if (this.orbs.length >= MAX_ORBS) econ.catch();
-      else this.addOrb(x + (Math.random() - 0.5) * 0.04, y + n * 2.4 * ORB_R, z, 'falling');
+      else this.addOrb(u + (Math.random() - 0.5) * 0.04, y + n * 2.4 * ORB_R, v, 'falling');
     }
     this.updateOrbs(dt);
+    if (site.blind && !this.rooted) {
+      // the sheet behind the bars stays until the view first moves, then is gone for good
+      const p = game.player.position;
+      const turned = Math.abs(game.player.yaw - site.frame.yaw) + Math.abs(game.player.pitch);
+      if (Math.hypot(p.x - site.stand.x, p.z - site.stand.z) > 0.05 || turned > 0.01) {
+        game.world.remove(site.blind);
+        site.blind = null;
+      }
+    }
     return false;
   }
 
@@ -329,6 +450,10 @@ export class Home {
       const stats = this.stats;
       lines.push(['', 0]);
       for (const s of STATS) lines.push([`${s.label}: ${stats[s.id]}`, COLOR.INK]);
+    }
+    if (flags.has('has-map')) {
+      lines.push(['', 0]);
+      lines.push(['You carry a map to an island.', COLOR.INK]);
     }
     return lines;
   }
@@ -350,7 +475,7 @@ export class Home {
     }
 
     if (flags.has('knocked') && !flags.has('peddler-met') && this.time % 3 < 1.5) {
-      const at = view.project(site.doorAt);
+      const at = view.project(site.knockAt);
       if (at) screen.write(Math.round(at.c) - 5, Math.max(0, Math.round(at.r) - 2), 'knock knock', COLOR.VOICE);
     }
   }
@@ -365,7 +490,8 @@ export class Home {
     const { flags, econ } = this;
     screen.clearRows(VIEW_ROWS, ROWS - 1);
     let hint = '';
-    if (flags.has('knocked') && !flags.has('peddler-met')) hint = 'Someone is knocking. Type to answer them; Enter says it.';
+    if (this.refusedT > 0) hint = 'Nothing happens. Your magic will not reach the world while you are rooted here.';
+    else if (flags.has('knocked') && !flags.has('peddler-met')) hint = 'Someone is knocking. Type to answer them; Enter says it.';
     else if (econ.owned.cave && !flags.has('seen-cave')) hint = 'Click [ cave ] to see where the foo comes from.';
     if (hint) screen.write(TEXT_C, ROWS - 1, hint, COLOR.SOFT);
     return true;

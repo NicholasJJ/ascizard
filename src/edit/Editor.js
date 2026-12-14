@@ -129,10 +129,16 @@ export class Editor {
   /** Mark the selection / caret in the screen's inverse-video layer. */
   overlay(screen, time) {
     screen.inv.fill(0);
+    screen.invTone = 0;
+    screen.invBox = null;
     if (this.game.mode !== 'edit') return;
     const { c0, r0, c1, r1 } = this.rect;
     if (this.hasSelection) {
       for (let r = r0; r <= r1; r++) screen.inv.fill(1, r * screen.cols + c0, r * screen.cols + c1 + 1);
+      // The highlight pales as erasing it would take more of the magic the
+      // player has, and is white once it would take all of it (or more).
+      screen.invTone = this.game.selectionTone();
+      screen.invBox = { c0, r0, c1, r1 };
     } else if (Math.floor(time * 2.5) % 2 === 0) {
       screen.inv[this.caret.r * screen.cols + this.caret.c] = 1;
     }

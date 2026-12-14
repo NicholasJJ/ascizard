@@ -29,6 +29,8 @@ export function makeIcons(spec) {
 
 export const GROUP = { WORLD: 1, PLAYER: 2, WATER: 4, PROJECTILE: 8 };
 export const groups = (member, filter) => ((member << 16) | filter) >>> 0;
+/** Collision groups of a posed limb (see World._bone): part of the world to the player, to drops and to bolts only. */
+const LIMB_GROUPS = groups(GROUP.WORLD, GROUP.PLAYER | GROUP.WATER | GROUP.PROJECTILE);
 /** Query filter that sees solid world geometry only (no player, water, projectiles). */
 export const QUERY_SOLID = groups(GROUP.PLAYER, GROUP.WORLD);
 
@@ -55,6 +57,14 @@ const FRAG = /* glsl */ `
 
 const UNIT_SPHERE = new THREE.SphereGeometry(1, 10, 7);
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+
+/** Magic per cubic metre it takes to un-write something, unless it says otherwise. */
+export const DEFAULT_TOUGHNESS = 4;
+
+function topOf(hull) {
+  if (hull.maxY === undefined) hull.maxY = Math.max(...hull.points.map((p) => p.y));
+  return hull.maxY;
+}
 
 const V = (p) => (Array.isArray(p) ? { x: p[0], y: p[1], z: p[2] } : p ?? { x: 0, y: 0, z: 0 });
 
@@ -96,6 +106,7 @@ export class World {
       fragmentShader: FRAG,
     });
     ent.pieces = ent.pieces ?? [];
+    if (ent.body) ent.body.userData = ent; // so a ray or contact can be traced back to its entity
     this.scene.add(ent.group);
     this.entities.set(id, ent);
     return ent;
@@ -104,10 +115,19 @@ export class World {
   /**
    * A solid made of convex pieces.
    * opts: { name, pieces: Vector3[][] | hulls, position, rotation, type: 'fixed'|'dynamic',
-   *         sliceable, anchored, fill, flags, color, density, friction, linvel, angvel }
+   *         sliceable, anchored, fill, flags, color, density, friction, linvel, angvel,
+   *         toughness, partTough, core, flammable, lit, hang, onCut }
+   * A piece's point array may carry a `.part` name ("armR", "candle"); it stays
+   * with every fragment the piece is ever cut into. It may also carry a `.bone`
+   * name: such pieces can be posed (see bones, below).
    */
   addConvex(o) {
-    const hulls = o.hulls ?? o.pieces.map((pts) => buildHull(pts, o.fine)).filter(Boolean);
+    const hulls = o.hulls ?? o.pieces.map((pts) => {
+      const hull = buildHull(pts, o.fine);
+      if (hull && pts.part) hull.part = pts.part;
+      if (hull && pts.bone) hull.bone = pts.bone;
+      return hull;
+    }).filter(Boolean);
     if (!hulls.length) return null;
     const R = this.R;
     const type = o.type ?? 'fixed';
@@ -144,8 +164,18 @@ export class World {
       update: o.update,
       fine: !!o.fine, // a model with small parts (see buildHull, and AsciiView's silhouette rule)
       talk: o.talk, // id of this character's dialogue script, if it can be spoken to
+      // Magic it takes to un-write a cubic metre of this (see combat/Combat.js),
+      // optionally scaled per named part: { head: 4 }
+      toughness: o.toughness ?? DEFAULT_TOUGHNESS,
+      partTough: o.partTough,
+      core: o.core, // part names that are "the thing itself": what's cut away from them is the chunk
+      flammable: o.flammable ?? 0, // 0 = won't burn unless oiled; 1 = wood
+      lit: !!o.lit, // carries open flames: its pieces named "flame" set light to what they touch
+      hang: !!o.hang, // held up from its top (a chandelier), not its base
+      onCut: o.onCut, // (ent, chunks, world) after a spell has cut it
     });
     ent.anchorY = o.anchorY ?? Math.min(...hulls.map((h) => h.minY));
+    ent.anchorTop = Math.max(...hulls.map(topOf));
     // local-space bounding box, used to measure how big the thing is on screen
     ent.box = new THREE.Box3();
     for (const h of hulls) for (const q of h.points) ent.box.expandByPoint(q);
@@ -159,7 +189,8 @@ export class World {
   /**
    * Landscape: a square heightfield centred on the origin. Not made of convex
    * pieces, so it can't be cut; spells treat it as the page things stand on.
-   * opts: { name, size, segments, height: (x, z) => y, flags }
+   * opts: { name, size, segments, height: (x, z) => y, flags,
+   *         hole: (x, z) => true where a grid square is left out (a cave mouth) }
    */
   addTerrain(o) {
     const n = o.segments, size = o.size, step = size / n, half = size / 2;
@@ -179,14 +210,16 @@ export class World {
     let t = 0;
     for (let j = 0; j < n; j++) {
       for (let i = 0; i < n; i++) {
+        if (o.hole && o.hole(-half + (i + 0.5) * step, -half + (j + 0.5) * step)) continue;
         const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
         idx[t++] = a; idx[t++] = c; idx[t++] = b;
         idx[t++] = b; idx[t++] = c; idx[t++] = d;
       }
     }
+    const used = t === idx.length ? idx : idx.slice(0, t);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geometry.setIndex(new THREE.BufferAttribute(idx, 1));
+    geometry.setIndex(new THREE.BufferAttribute(used, 1));
     geometry.computeVertexNormals();
 
     const ent = this._register({
@@ -202,7 +235,7 @@ export class World {
       surface: o.surface,
     });
     this.physics.createCollider(
-      this.R.ColliderDesc.trimesh(pos, idx).setFriction(0.9).setCollisionGroups(groups(GROUP.WORLD, 0xffff)),
+      this.R.ColliderDesc.trimesh(pos, used).setFriction(0.9).setCollisionGroups(groups(GROUP.WORLD, 0xffff)),
       ent.body,
     );
     ent.group.add(new THREE.Mesh(geometry, ent.material));
@@ -287,9 +320,48 @@ export class World {
     return ent;
   }
 
+  /**
+   * Bones. A piece whose hull names a bone is drawn and collided not where it
+   * was modelled but wherever that bone currently puts it: bone.group's
+   * position and quaternion take the piece from its rest pose to its current
+   * one, in the entity's own space. Whoever animates the entity sets those and
+   * then calls poseBones(). Hulls always stay in the rest pose, so cutting and
+   * "is it still attached" work the same as for anything else.
+   */
+  _bone(ent, name) {
+    ent.bones ??= new Map();
+    let bone = ent.bones.get(name);
+    if (!bone) {
+      bone = { name, group: new THREE.Group() };
+      ent.group.add(bone.group);
+      ent.bones.set(name, bone);
+    }
+    return bone;
+  }
+
+  /** Move the colliders of posed pieces to where their bones now are. */
+  poseBones(ent) {
+    for (const piece of ent.pieces) {
+      if (!piece.bone || !piece.collider) continue;
+      piece.collider.setTranslationWrtParent(piece.bone.group.position);
+      piece.collider.setRotationWrtParent(piece.bone.group.quaternion);
+    }
+  }
+
+  /** A posed hull as it stands right now, as an ordinary hull in the entity's space (for a chunk that breaks off). */
+  _bake(ent, hull) {
+    const bone = hull.bone && ent.bones?.get(hull.bone);
+    if (!bone) return hull;
+    const { position, quaternion } = bone.group;
+    const baked = buildHull(hull.points.map((p) => p.clone().applyQuaternion(quaternion).add(position)), ent.fine);
+    hull.geometry.dispose();
+    if (baked) baked.part = hull.part;
+    return baked;
+  }
+
   _setPieces(ent, hulls) {
     for (const piece of ent.pieces) {
-      ent.group.remove(piece.mesh);
+      piece.mesh.parent?.remove(piece.mesh);
       if (piece.collider) this.physics.removeCollider(piece.collider, true);
     }
     ent.pieces = [];
@@ -301,12 +373,17 @@ export class World {
         ? this.R.ColliderDesc.cuboid(q[0], q[1], q[2]).setTranslation(q[3], q[4], q[5])
         : this.R.ColliderDesc.convexHull(flat);
       if (!desc) continue;
-      desc.setDensity(ent.density).setFriction(ent.friction).setCollisionGroups(groups(GROUP.WORLD, 0xffff));
+      const bone = hull.bone ? this._bone(ent, hull.bone) : null;
+      // Posed limbs are moved by animation, not by forces: they block the player
+      // and stop rays, drops and bolts, but don't push against the solid world.
+      desc.setDensity(ent.density).setFriction(ent.friction).setCollisionGroups(bone ? LIMB_GROUPS : groups(GROUP.WORLD, 0xffff));
       const collider = this.physics.createCollider(desc, ent.body);
       const mesh = new THREE.Mesh(hull.geometry, ent.material);
-      ent.group.add(mesh);
-      ent.pieces.push({ hull, mesh, collider });
+      (bone ? bone.group : ent.group).add(mesh);
+      ent.pieces.push({ hull, mesh, collider, bone });
     }
+    if (ent.bones) this.poseBones(ent);
+    ent.group.updateMatrixWorld(true); // new meshes can be measured and cut straight away
   }
 
   /**
@@ -326,11 +403,15 @@ export class World {
     let leave = [];
     if (ent.type === 'fixed') {
       for (const c of comps) {
-        const holds = !ent.anchored || c.some((h) => h.minY <= ent.anchorY + 0.05);
+        // held by its base; or (hang) by its top; or (anchored: 'ends', like bars set in stone) by either
+        const base = (h) => h.minY <= ent.anchorY + 0.05, top = (h) => topOf(h) >= ent.anchorTop - 0.05;
+        const holds = !ent.anchored || c.some((h) => (ent.anchored === 'ends' ? base(h) || top(h) : ent.hang ? top(h) : base(h)));
         (holds ? stay : leave).push(c);
       }
     } else {
-      const vol = (c) => c.reduce((s, h) => s + h.volume, 0);
+      // the biggest part carries on being the thing - for a creature, the part with most of its core
+      const isCore = (h) => !ent.core || ent.core.includes(h.part);
+      const vol = (c) => c.reduce((s, h) => s + h.volume * (isCore(h) ? 1000 : 1), 0);
       comps.sort((a, b) => vol(b) - vol(a));
       stay = [comps[0]];
       leave = comps.slice(1);
@@ -341,7 +422,7 @@ export class World {
     const chunks = leave.map((c) =>
       this.addConvex({
         name: ent.name,
-        hulls: c,
+        hulls: c.map((h) => this._bake(ent, h)).filter(Boolean),
         position: { x: t.x, y: t.y, z: t.z },
         rotation: { x: r.x, y: r.y, z: r.z, w: r.w },
         type: 'dynamic',
@@ -351,10 +432,15 @@ export class World {
         fill: ent.fill,
         flags: ent.flags,
         color: ent.color,
+        toughness: ent.toughness,
+        partTough: ent.partTough,
+        flammable: ent.flammable,
+        lit: ent.lit && c.some((h) => h.part === 'flame'),
+        fine: ent.fine,
         linvel: moving ? ent.body.linvel() : null,
         angvel: moving ? ent.body.angvel() : null,
       }),
-    );
+    ).filter(Boolean);
     if (stay.length) {
       this._setPieces(ent, stay.flat());
       if (moving) ent.body.wakeUp();
@@ -362,6 +448,22 @@ export class World {
       this.remove(ent, true);
     }
     return chunks;
+  }
+
+  /** The entity a physics collider belongs to (null for the player). */
+  entOf(collider) {
+    return collider?.parent()?.userData ?? null;
+  }
+
+  volumeOf(ent) {
+    let v = 0;
+    for (const piece of ent.pieces) v += piece.hull.volume;
+    return v;
+  }
+
+  /** Set an entity's ink colour (outlines and fill). */
+  tint(ent, color) {
+    if (!ent.removed) this.color[ent.id] = color ?? ent.color ?? 0;
   }
 
   remove(ent, keepGeometry = false) {
@@ -408,7 +510,7 @@ export class World {
     let top = -Infinity;
     const p = new THREE.Vector3();
     for (const piece of ent.pieces) {
-      for (const q of piece.hull.points) top = Math.max(top, p.copy(q).applyMatrix4(ent.group.matrixWorld).y);
+      for (const q of piece.hull.points) top = Math.max(top, p.copy(q).applyMatrix4(piece.mesh.matrixWorld).y);
     }
     ent.leaning = { dir: dir.clone(), accel, t: seconds, height: top - ent.body.worldCom().y };
   }
@@ -416,6 +518,7 @@ export class World {
   step(dt) {
     for (const ent of this.entities.values()) {
       if (ent.update) ent.update(ent, dt, this);
+      if (ent.animate) ent.animate(ent, dt, this); // poses its bones; carries on after `update` stops (death)
       if (ent.leaning) {
         const l = ent.leaning;
         const c = ent.body.worldCom();

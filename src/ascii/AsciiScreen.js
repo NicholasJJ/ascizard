@@ -15,6 +15,10 @@ export class AsciiScreen {
     this.fg = new Uint8Array(cols * rows);
     this.inv = new Uint8Array(cols * rows); // 1 = inverse video (selection / caret)
     this.shade = new Uint8Array(cols * rows); // 1 = the paper is darkened here (shadow)
+    // How pale the inverse-video background is: 0 = ink, 1 = white. The editor
+    // uses it to show how much of the player's magic the selection would take.
+    this.invTone = 0;
+    this.invBox = null; // { c0, r0, c1, r1 }: outlined, so a selection that has gone white can still be seen
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -80,6 +84,10 @@ export class AsciiScreen {
     ctx.textBaseline = 'middle';
 
     const nColors = PALETTE.fg.length + 1; // last slot = inverse (paper on ink)
+    const tone = Math.max(0, Math.min(1, this.invTone));
+    const mix = (a) => Math.round(a + (255 - a) * tone);
+    const invFill = tone > 0 ? `rgb(${mix(0x1c)},${mix(0x1b)},${mix(0x18)})` : PALETTE.ink;
+    const invText = tone > 0.45 ? PALETTE.ink : PALETTE.paper;
     const line = new Array(nColors);
     for (let r = 0; r < rows; r++) {
       const base = r * cols;
@@ -93,7 +101,7 @@ export class AsciiScreen {
         c = e;
       }
       // inverse-video background runs
-      ctx.fillStyle = PALETTE.ink;
+      ctx.fillStyle = invFill;
       for (let c = 0; c < cols; c++) {
         if (!inv[base + c]) continue;
         let e = c;
@@ -113,9 +121,15 @@ export class AsciiScreen {
       const y = (r + 0.5) * cellH;
       for (let k = 0; k < nColors; k++) {
         if (!line[k]) continue;
-        ctx.fillStyle = k === nColors - 1 ? PALETTE.paper : PALETTE.fg[k];
+        ctx.fillStyle = k === nColors - 1 ? invText : PALETTE.fg[k];
         ctx.fillText(line[k].join(''), 0, y);
       }
+    }
+    if (this.invBox) {
+      const { c0, r0, c1, r1 } = this.invBox;
+      ctx.strokeStyle = PALETTE.ink;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(c0 * cellW + 0.5, r0 * cellH + 0.5, (c1 - c0 + 1) * cellW - 1, (r1 - r0 + 1) * cellH - 1);
     }
   }
 }

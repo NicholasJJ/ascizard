@@ -22,18 +22,22 @@ const TOPPLE_TIME = 1.2;
  * world catches up with it (seconds since the last edit).
  */
 export const COYOTE_TIME = 0.5;
+/** Magic it takes to un-write (or shove along) one drop of water or oil. */
+const DROP_COST = 0.03;
 
 /**
  * Glyph spells: a character the player has collected. They are symbols, never
  * letters or digits: those are speech (see dialogue/Dialogue.js).
  * Typing it into a cell
  * conjures its material wherever that cell's view ray lands in the world.
- * `at` = { origin, dir, dist (along ray, or null for open sky), cellW (metres) }
+ * `at` = { origin, dir, dist (along ray, or null for open sky), cellW (metres), hit (entity, if any) }
+ * `cost` is the magic each one takes to write.
  */
 export const GLYPHS = {
   '#': {
     name: 'water',
     color: COLOR.WATER,
+    cost: 0.15,
     filter: QUERY_WET,
     radius: (cellW) => clamp(cellW * 0.48, 0.07, 0.6),
     conjure(game, at) {
@@ -50,12 +54,38 @@ export const GLYPHS = {
         damping: 1.5,
         groups: groups(GROUP.WATER, GROUP.WORLD | GROUP.WATER),
       });
+      drop.wet = true; // puts fires out
+      if (at.hit?.burn > 0) game.fire.douse(at.hit, 1.2); // thrown straight onto something burning
       game.water.push(drop);
       while (game.water.length > MAX_WATER) game.world.remove(game.water.shift());
     },
   },
+  '~': {
+    // Oil: lies where it lands, coats what it is thrown at, and burns.
+    name: 'oil',
+    color: COLOR.OIL,
+    cost: 0.4,
+    filter: QUERY_WET,
+    radius: (cellW) => clamp(cellW * 0.48, 0.09, 0.3),
+    conjure(game, at) {
+      const r = this.radius(at.cellW);
+      const d = Math.max(0.5, (at.dist ?? 10) - r * 1.4);
+      game.fire.drop(at.origin.clone().addScaledVector(at.dir, d), r, at.hit);
+    },
+  },
+  '^': {
+    // Fire bolt: unlike every other spell this one has to fly there, so it can miss.
+    name: 'fire bolt',
+    color: COLOR.FIRE,
+    cost: 5,
+    filter: QUERY_SOLID,
+    conjure(game, at) {
+      game.fire.bolt(at.origin, at.dir);
+    },
+  },
   '@': {
     name: 'stone',
+    cost: 3,
     filter: QUERY_SOLID,
     conjure(game, at) {
       const r = clamp(at.cellW, 0.15, 2.5); // a cell is two columns tall
@@ -255,7 +285,8 @@ export class Spells {
     const ops = coalesce(this.pending);
     this.pending = [];
     const { game } = this;
-    const tally = { cut: 0, broke: 0, gone: 0, moved: 0, loose: 0, held: 0 };
+    const tally = { cut: 0, broke: 0, gone: 0, moved: 0, loose: 0, held: 0, short: 0 };
+    const said = game.said;
     let stale = false; // has the world changed since the id buffer was rendered?
     for (const op of ops) {
       if (stale && op.type !== 'write') {
@@ -267,7 +298,10 @@ export class Spells {
       else stale = this._write(op) || stale;
     }
     game.view.refreshShadows();
-    if (tally.broke) game.say('The text is gone. Something above it is no longer held up.');
+    // something more particular has already been said about what happened (a limb lost, a death)
+    if (game.said !== said && !tally.short) return;
+    if (tally.short) game.say(`Not enough magic (it wanted ${tally.short.toFixed(1)}). The text writes itself back, a little thinner.`);
+    else if (tally.broke) game.say('The text is gone. Something above it is no longer held up.');
     else if (tally.loose) game.say('The line slides out from under what it was holding.');
     else if (tally.cut || tally.gone) game.say('The text is gone, and so is what it described.');
     else if (tally.moved) game.say('The line shifts, and the world shifts with it.');
@@ -280,18 +314,53 @@ export class Spells {
    * itself inside the rectangle's view frustum (all the way through - you are
    * deleting the thing, not painting on it).
    */
-  _erase({ c0, r0, c1, r1, sweep }, tally) {
-    const { view, world } = this.game;
-    const side = new THREE.Vector3(sweep, 0, 0).transformDirection(this.game.camera.matrixWorld);
+  _erase(op, tally) {
+    const { world, combat } = this.game;
+    const { bill, total, held } = this._eraseBill(op);
+    tally.held += held;
+    if (!bill.length) return false;
+    if (!combat.spend(total)) {
+      combat.backfire(bill, total);
+      tally.short += total;
+      return false;
+    }
+    const side = new THREE.Vector3(op.sweep ?? 1, 0, 0).transformDirection(this.game.camera.matrixWorld);
     side.y = 0;
     side.normalize();
+    const away = new THREE.Vector3(0, 0, -1).transformDirection(this.game.camera.matrixWorld); // straight ahead of the caster
+    away.y = 0;
+    away.normalize();
     let changed = false;
+    for (const { ent, planes, raw } of bill) {
+      if (ent.removed) continue;
+      if (ent.kind === 'ball') { world.remove(ent); tally.gone++; changed = true; continue; }
+      const wasStanding = ent.type === 'fixed';
+      const res = carve(world, ent, planes);
+      if (!res.changed) continue;
+      world.stripIcons(ent); // what's left is no longer the thing its icon showed
+      changed = true;
+      tally.cut++;
+      tally.broke += res.chunks.length;
+      if (wasStanding) for (const chunk of res.chunks) world.lean(chunk, flatOn(chunk, side) ? away : side, TOPPLE_ACCEL, TOPPLE_TIME);
+      combat.afterCut(ent, raw, res.chunks);
+    }
+    return changed;
+  }
+
+  /**
+   * What erasing these cells would act on, and what it would cost:
+   * { bill: [{ ent, planes, raw, cost }], total, held }. Changes nothing.
+   */
+  _eraseBill({ c0, r0, c1, r1 }) {
+    const { view, world, combat } = this.game;
+    const bill = [];
+    let total = 0, held = 0;
     for (const id of view.idsInRect(c0, r0, c1, r1)) {
       const ent = world.get(id);
       if (!ent || ent.backdrop) continue;
-      if (ent.kind === 'ball') { world.remove(ent); tally.gone++; changed = true; continue; }
+      if (ent.kind === 'ball') { bill.push({ ent, raw: DROP_COST, cost: DROP_COST }); total += DROP_COST; continue; }
       if (ent.kind !== 'convex') continue;
-      if (!ent.sliceable) { tally.held++; continue; }
+      if (!ent.sliceable) { held++; continue; }
       let planes;
       const icon = view.iconRegion(id, c0, r0, c1, r1);
       if (icon) {
@@ -306,16 +375,11 @@ export class Spells {
         const b = view.presentIn(id, c0, r1 + 1, c1, r1 + 1) ? 0 : 1;
         planes = view.frustumPlanes(c0 - l, r0 - t, c1 + 1 + r, r1 + 1 + b);
       }
-      const wasStanding = ent.type === 'fixed';
-      const res = carve(world, ent, planes);
-      if (!res.changed) continue;
-      world.stripIcons(ent); // what's left is no longer the thing its icon showed
-      changed = true;
-      tally.cut++;
-      tally.broke += res.chunks.length;
-      if (wasStanding) for (const chunk of res.chunks) world.lean(chunk, side, TOPPLE_ACCEL, TOPPLE_TIME);
+      const { raw, cost } = combat.regionCost(ent, planes);
+      bill.push({ ent, planes, raw, cost });
+      total += cost;
     }
-    return changed;
+    return { bill, total, held };
   }
 
   /**
@@ -325,7 +389,7 @@ export class Spells {
    *    (if it can be cut at all; otherwise it stays put)
    */
   _indent({ r0, r1, col, dir }, tally) {
-    const { view, world, camera } = this.game;
+    const { view, world, combat } = this.game;
     let changed = false;
     if (dir < 0) {
       if (col <= 0) return false;
@@ -333,34 +397,71 @@ export class Spells {
       changed = this._erase({ c0: col - 1, r0, c1: col - 1, r1, sweep: -1 }, tally);
       if (changed) view.render();
     }
+    const { bill, total, held, deltaAt } = this._indentBill({ r0, r1, col, dir });
+    tally.held += held;
+    if (!bill.length) return changed;
+    if (!combat.spend(total)) {
+      combat.backfire(bill, total);
+      tally.short += total;
+      return changed;
+    }
+    for (const { ent, planes, icon, raw } of bill) {
+      if (ent.removed) continue;
+      if (!planes) {
+        if (world.slide(ent, deltaAt(ent.body.translation())) > 0.05) { tally.moved++; changed = true; }
+        else tally.held++;
+        continue;
+      }
+      const res = slideRegion(world, ent, planes, icon ? (p) => deltaAt(p).multiplyScalar(icon.scale) : deltaAt);
+      if (!res.changed) continue;
+      world.stripIcons(ent);
+      tally.moved++;
+      tally.loose += res.chunks.length;
+      changed = true;
+      combat.afterCut(ent, raw, res.chunks);
+    }
+    return changed;
+  }
+
+  /**
+   * What indenting would act on and cost: entries without `planes` move as a
+   * whole, the others have the slab inside `planes` slid over. Changes nothing.
+   */
+  _indentBill({ r0, r1, col, dir }) {
+    const { view, world, camera, combat } = this.game;
     const right = new THREE.Vector3(dir, 0, 0).transformDirection(camera.matrixWorld);
     const deltaAt = (p) => right.clone().multiplyScalar(view.cellWidthAt(view.depthOf(p)));
     const ext = view.extents();
     const [bottom, top, left] = view.frustumPlanes(col, r0, view.cols, r1 + 1);
+    const bill = [];
+    let total = 0, held = 0;
     for (const id of view.idsInRect(col, r0, view.cols - 1, r1)) {
       const ent = world.get(id);
       const e = ext.get(id);
       if (!ent || !e || ent.backdrop || !ent.body) continue;
       const whole = e.r0 >= r0 && e.r1 <= r1 && e.c0 >= col;
+      let entry = null;
       if (whole && (ent.pushable || (ent.type === 'fixed' && ent.sliceable))) {
-        if (world.slide(ent, deltaAt(ent.body.translation())) > 0.05) { tally.moved++; changed = true; }
-        else tally.held++;
+        entry = { ent, ...(ent.kind === 'convex' ? combat.wholeCost(ent) : { raw: DROP_COST, cost: DROP_COST }) };
       } else if (ent.kind === 'convex' && ent.sliceable) {
         // for an icon, the line through it is scaled onto the real thing, as in _erase
         const icon = view.iconRegion(id, col, r0, view.cols, r1);
         const planes = icon ? view.frustumPlanes(icon.x0, icon.y0, icon.x1, icon.y1).slice(0, 3) : [bottom, top, left];
-        const res = slideRegion(world, ent, planes, icon ? (p) => deltaAt(p).multiplyScalar(icon.scale) : deltaAt);
-        if (res.changed) {
-          world.stripIcons(ent);
-          tally.moved++;
-          tally.loose += res.chunks.length;
-          changed = true;
-        }
+        entry = { ent, planes, icon, ...combat.regionCost(ent, planes) };
       } else if (ent.kind === 'convex') {
-        tally.held++;
+        held++;
       }
+      if (entry) { bill.push(entry); total += entry.cost; }
     }
-    return changed;
+    return { bill, total, held, deltaAt };
+  }
+
+  /** What erasing / indenting the selection would cost right now (for the HUD and the highlight). */
+  quote(rect) {
+    return {
+      erase: this._eraseBill(rect).total,
+      indent: this._indentBill({ r0: rect.r0, r1: rect.r1, col: rect.c0, dir: 1 }).total,
+    };
   }
 
   _write({ glyph, cells }) {
@@ -373,6 +474,7 @@ export class Spells {
       const { origin, dir } = game.view.cellRay(c, r);
       const hit = game.world.physics.castRay(new R.Ray(origin, dir), 800, true, undefined, def.filter); // far enough to reach a cloud
       const dist = hit ? hit.timeOfImpact : null;
+      const target = hit ? game.world.entOf(hit.collider) : null;
       const cellW = game.view.cellWidthAt((dist ?? 14) * dir.dot(fwd));
       if (def.radius) {
         // Up close a cell is smaller than the smallest drop; when filling a
@@ -380,10 +482,36 @@ export class Spells {
         const k = Math.ceil((def.radius(cellW) * 2) / cellW - 1e-6);
         if ((c - c0) % k || (r - r0) % Math.ceil(k / 2)) continue;
       }
-      def.conjure(game, { origin, dir, dist, cellW });
+      if (!game.combat.spend(def.cost ?? 0)) {
+        game.say(`Not enough magic left to write ${glyph} (${def.name} takes ${def.cost}).`);
+        break;
+      }
+      def.conjure(game, { origin, dir, dist, cellW, hit: target });
     }
     return true;
   }
+}
+
+const _corner = new THREE.Vector3();
+
+/**
+ * Is this thing a panel seen face on (a door, a grille): much wider across
+ * the view than it is deep? Pushed sideways such a thing just stands there, so
+ * it is pushed over backwards instead.
+ */
+function flatOn(ent, side) {
+  let a0 = Infinity, a1 = -Infinity, d0 = Infinity, d1 = -Infinity;
+  for (const piece of ent.pieces) {
+    for (const p of piece.hull.points) {
+      _corner.copy(p).applyMatrix4(piece.mesh.matrixWorld);
+      const across = _corner.x * side.x + _corner.z * side.z, deep = _corner.z * side.x - _corner.x * side.z;
+      if (across < a0) a0 = across;
+      if (across > a1) a1 = across;
+      if (deep < d0) d0 = deep;
+      if (deep > d1) d1 = deep;
+    }
+  }
+  return d1 - d0 < 0.4 * (a1 - a0);
 }
 
 /**
