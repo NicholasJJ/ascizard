@@ -56,3 +56,19 @@ Hearing a topic also sets a flag by itself, named `<file>.<first keyword>`
 (for example `mayor.dragon`), which other characters can test with `needs`.
 
 To start a line of speech with a literal `#`, write `\#`.
+
+## The peddler's shop (the 2D page)
+
+`peddler.txt` is spoken through the wall of the page (`/page.html`,
+`src/page/`). There a topic can be a purchase:
+
+| Directive | Meaning |
+|---|---|
+| `> buy: jar` | Hearing this topic buys one `jar` (the items and prices are in `src/page/economy.js`). The `---` alternatives are what is said on the first purchase, the second, and so on. Buying sets the flag `bought-jar`. |
+| `> else: ...` | Said instead when the player cannot afford it. |
+| `> gone: ...` | Said instead when there are no more to buy. |
+| `> quote: ...` | Said instead when the player asks what it costs ("how much is a jar"), which does not buy it. |
+
+In anything the peddler says, `{foo}` is the foo the player has, `{cost}` the
+price of the thing being bought, `{short}` how much more is needed, `{holds}`
+what the jar holds, and `{eyes}` `{jar}` `{ladder}` `{legs}` the current prices.

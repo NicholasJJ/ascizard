@@ -1,0 +1,98 @@
+# The peddler, on the other side of the wall of the page (see src/page/).
+# Topics with "> buy:" are purchases: the answers are what is said on the
+# first purchase, the second, and so on; "> else:" is said when the player
+# cannot afford it, "> gone:" when there are no more, and "> quote:" when the
+# player asks what it costs.
+# {cost} {foo} {short} {holds} and {eyes} {jar} {ladder} {legs} (prices) are filled in.
+
+name: the peddler
+
+[hello, hi, hey, who, yes, what]
+> hidden
+Ah, someone IS in there. I could hear dripping. Is that foo?
+
+I take foo, and you get things. You'll want eyes first, I should think. You sound like someone without any.
+---
+Still here. Still hearing dripping.
+
+[foo, drip, dripping, orb]
+> hidden
+Lovely stuff. Nobody knows what it's for. I'll take all you have.
+
+[wares, sell, buy, goods, trade, stock, things, got]
+> needs: !bought-eyes
+Eyes, to begin with. Then a bigger jar. One thing at a time.
+
+[wares, sell, buy, goods, trade, stock, things, got]
+> needs: bought-eyes, !bought-ladder
+A bigger jar. And a ladder, if you're curious where all that foo comes from.
+
+[wares, sell, buy, goods, trade, stock, things, got]
+> needs: bought-ladder
+Jars. And legs, for a great deal of foo. Everything else you'll have to find up there.
+
+[price, cost, much, money]
+Eyes {eyes}. A jar {jar}. The ladder {ladder}. Legs {legs}. You have {foo}, by the sound of it.
+
+[eyes, eye, see, look, sight]
+> buy: eyes
+> else: Eyes are {cost} foo. You've {foo}. Keep dripping.
+> gone: You have two. That's the usual number.
+> quote: {cost} foo the pair.
+There. One pair, through the slot. Put them in the front.
+
+See the jar? See the slot? That's me, behind the slot.
+
+[jar, bigger, storage, bottle]
+> buy: jar
+> else: A jar is {cost} foo, and I count {foo} in there. You are {short} short.
+> gone: That was my biggest jar. Any bigger is a room.
+> quote: The next jar is {cost} foo.
+There. Pushed it through the slot. Don't ask how.
+
+That one holds {holds}.
+---
+A bigger one. Holds {holds}.
+---
+Bigger again. {holds}. You'll want a stool to see into it.
+---
+My largest. {holds}. It was a cistern, properly speaking.
+
+[ladder, up, above, climb, cave, management]
+> needs: bought-eyes
+> buy: ladder
+> else: The ladder is {cost} foo. Yes, for a ladder. You have {foo}.
+> gone: You have the ladder. Look up.
+> quote: {cost} foo. Yes, for a ladder.
+One ladder. Foo generation management, the last owner called it.
+
+Go up and look. There's more foo up there than ever comes down. Rock is only writing: select some and delete it.
+
+[legs, leg, walk, mobility, move, out, door]
+> needs: bought-ladder
+> buy: legs
+> else: Legs are {cost} foo. You have {foo}. You'll need a bigger jar, and a better drip.
+> gone: You've legs already. Use them.
+> quote: {cost} foo. They're good legs.
+Two legs, one after the other, through the slot. Mind how you go.
+
+You'll be as strong out here as your cups are fed in there. Step back from the wall when you're ready. Escape, I think they call it.
+
+[rock, dig, erase, delete, basin, drain, cup, cups, stat, hp, magic]
+> hidden
+> needs: bought-ladder
+Costs you foo to rub it out, so rub out as little as you can. The basins up there are full. They only want a way down.
+
+And mind the cups. What falls in a cup is gone, but it's the making of you: the faster a cup is fed, the more of you there is.
+
+[wall, outside, slot, where]
+> hidden
+> after: hello
+It's a wall with a slot in it. I'm on the other side. That's most of what I know about walls.
+
+[*]
+Didn't catch that. It's a thick wall.
+---
+I do jars, mainly.
+---
+Mm.

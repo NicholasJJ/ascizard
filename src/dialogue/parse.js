@@ -66,6 +66,8 @@ export function parseScript(text, id) {
       else if (key === 'sets' && kv) topic.sets.push(...list(kv[2]));
       // "after: dragon" = only once this character's own dragon topic has been heard
       else if (key === 'after' && kv) topic.needs.push(...list(kv[2]).map((k) => `${id}.${k}`));
+      // anything else is kept as written, for whoever is hosting the talk (the page's shop uses "buy" and "else")
+      else if (kv) (topic.meta ??= {})[key] = kv[2];
       continue;
     }
     if (line === '---') { endResponse(); continue; }
