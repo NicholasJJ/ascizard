@@ -19,6 +19,11 @@ Either way the result is `src/level/escape.art.json`, which `src/level/art.js` l
   siphon, and one arm that the game uses six times) into `kraken.blend` and
   `src/level/kraken.art.json`. `src/level/kraken.js` brings it to life.
 
+- **`npm run art:deep`** runs `deep.py`: the sunken shrine's cliff (with the
+  cave hollowed out of it) and its idol, into `deep.blend` and
+  `src/level/deep.art.json`. The rest of that place is laid out in
+  `src/level/deep.js`. About a minute and a half.
+
 All of them expect Blender in `/Applications`; set `BLENDER` to its path if it is elsewhere.
 
 ## What the game does with it

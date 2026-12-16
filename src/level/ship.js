@@ -39,7 +39,7 @@ const ISLES = CHART.map((c) => ({ ...c, ...place(c.at) }));
 // ---- the ocean --------------------------------------------------------------------------------
 
 /** How high each island stands, and how far out it reaches. */
-const LIE = { 'quiet-shore': [5, 52], 'the-standing-keep': [8, 56], 'the-counting-house': [5, 62], 'the-drowned-temple': [3.4, 50] };
+const LIE = { 'quiet-shore': [5, 52], 'the-standing-keep': [8, 56], 'the-counting-house': [5, 62], 'the-drowned-temple': [3.4, 50], 'the-sunken-shrine': [0.8, 26] };
 
 function height(x, z) {
   let h = -9;
@@ -69,6 +69,10 @@ function landmarks(id, rng) {
       [Array.from({ length: 5 }, (_, i) => prismPoints(1.1, 0.9, 20, 8, 0).map((p) => p.add(V(-10 + i * 5, 0, 13)))), {}],
       [house(-36, 8, 13, 9, 11), {}], [house(34, 12, 12, 8, 12), {}], [house(-29, 22, 10, 7, 9), {}],
     ];
+  }
+  if (id === 'the-sunken-shrine') { // nothing of it above water but the tops of some stones, standing in a ring, and one leaning out of it
+    const stones = Array.from({ length: 9 }, (_, i) => { const a = (i / 9) * Math.PI * 2, r = 24 + rng() * 4, h = 3 + rng() * 5; return [boxPoints(3, h, 2, Math.cos(a) * r, h / 2 - 1, Math.sin(a) * r).map((p) => p.add(V(p.y * 0.12, 0, 0)))]; });
+    return [...stones.map((p) => [p, { hatch: '#' }]), [[boxPoints(3.5, 22, 2.4, 0, 9, 0).map((p) => p.add(V(p.y * 0.45, 0, p.y * 0.1)))], { hatch: '#' }]];
   }
   if (id === 'the-drowned-temple') {
     const column = (x, z, h, lean = 0) => [prismPoints(2, 1.7, h, 10, -6).map((p) => p.set(p.x + x + (p.y + 6) * lean, p.y, p.z + z)), boxPoints(5, 1.2, 5, x + h * lean, h - 5.6, z)];
@@ -189,7 +193,7 @@ export function buildShip(world, game) {
   for (const isle of ISLES) {
     const y = height(isle.x, isle.z) - 1, face = Math.atan2(-isle.x, -isle.z); // their fronts towards the middle of the ocean
     for (const [pieces, o] of landmarks(isle.id, rng)) afar(world.addConvex({ name: isle.name, position: [isle.x, y, isle.z], rotation: yawQuat(face), pieces, flags: CLEAN, ...far, ...o }), { 'the-counting-house': 0.4, 'the-standing-keep': 0.55, 'quiet-shore': 0.65, 'the-drowned-temple': 0.8 }[isle.id]);
-    isle.top = y + { 'quiet-shore': 45, 'the-standing-keep': 42, 'the-counting-house': 32, 'the-drowned-temple': 34 }[isle.id];
+    isle.top = y + { 'quiet-shore': 45, 'the-standing-keep': 42, 'the-counting-house': 32, 'the-drowned-temple': 34, 'the-sunken-shrine': 24 }[isle.id];
   }
   // and a mountain standing in the sea beyond them all, that there is no sailing to yet
   afar(world.addConvex({ name: 'a mountain, far out', position: [10, -14, -640], pieces: [prismPoints(150, 22, 120, 9, 0), prismPoints(62, 5, 95, 7, 95).map((p) => p.add(V(8, 0, 0))), prismPoints(70, 8, 70, 7, 0).map((p) => p.add(V(-120, 0, 10))), prismPoints(60, 6, 50, 7, 0).map((p) => p.add(V(135, 0, 0)))], ...far, hatch: '.', color: COLOR.SOFT, flags: CLEAN }));

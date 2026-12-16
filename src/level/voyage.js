@@ -19,6 +19,7 @@ export const CHART = [
   { id: 'the-standing-keep', name: 'the standing keep', at: [-21, 195], hear: ['keep', 'standing', 'castle'], scene: 'scene=sketch&name=the-standing-keep', about: 'a strongroom on four tall pillars', gives: '@' },
   { id: 'the-counting-house', name: 'the counting house', at: [24, 215], hear: ['counting', 'bank', 'house', 'vault'], scene: 'scene=sketch&name=the-counting-house', about: 'a goblin bank, and what is in it' },
   { id: 'the-drowned-temple', name: 'the drowned temple', at: [57, 190], hear: ['temple', 'drowned'], scene: 'scene=sketch&name=the-drowned-temple', about: 'half of it is under water', meets: 'kraken' },
+  { id: 'the-sunken-shrine', name: 'the sunken shrine', at: [104, 178], hear: ['shrine', 'sunken', 'dive', 'deep', 'stones'], scene: 'scene=deep', about: 'a ring of stones, and the sea very dark inside it' },
 ];
 
 const PRIZES = 'ascizard.prizes', GLYPHS = 'ascizard.glyphs', DONE = 'ascizard.met', WAVE = 'ascizard.wave';
@@ -56,9 +57,16 @@ export const travelled = () => new URLSearchParams(location.search).has('via');
 /** Leave for another scene, under a wave. */
 export function go(game, query) {
   if (game.wave?.up) return;
-  game.wave = new Wave(true, () => { keep(sessionStorage, WAVE, '1'); location.search = `?${query}`; });
+  game.wave = new Wave(true, () => {
+    if (game.onLeave) return game.onLeave(query);
+    keep(sessionStorage, WAVE, '1');
+    location.search = `?${query}`;
+  });
 }
 export const toShip = (game, from) => go(game, `scene=ship&via=${encodeURIComponent(from)}`);
+
+/** The wave falls away, as on arriving by sea. */
+export function landed(game) { game.wave = new Wave(false, () => { game.wave = null; }); }
 
 /** On arriving somewhere by sea: the wave falls away. */
 export function arrive(game) {

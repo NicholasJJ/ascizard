@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "art": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b -P art/dungeon.py",
     "art:kraken": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b -P art/kraken.py",
-    "art:export": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b art/escape.blend -P art/export.py"
+    "art:deep": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b -P art/deep.py",
+    "art:export": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b art/escape.blend -P art/export.py",
+    "record": "sh tools/record.sh"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",

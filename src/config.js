@@ -17,6 +17,6 @@ export const PALETTE = {
   shade: '#d9d4c5', // paper in shadow
   ink: '#1c1b18',
   // fg palette indices used by entities / hud
-  fg: ['#1c1b18', '#2a6fb0', '#b03a2a', '#a8a394', '#6b675c', '#cdc8b9', '#8a4b22', '#d9641a', '#6a4c93', '#c07a10', '#1d4467', '#86aecb'],
+  fg: ['#1c1b18', '#2a6fb0', '#b03a2a', '#a8a394', '#6b675c', '#cdc8b9', '#8a4b22', '#d9641a', '#6a4c93', '#c07a10', '#1d4467', '#86aecb', '#3f8a63'],
 };
-export const COLOR = { INK: 0, WATER: 1, DANGER: 2, DIM: 3, SOFT: 4, FAINT: 5, VOICE: 6, FIRE: 7, OIL: 8, SUN: 9, DEEP: 10, SHALLOW: 11 }; // FAINT: contour lines; VOICE: what other people say; FIRE: flames and burning things; OIL: oil and oiled things; SUN: the sun, its rays and its glitter; DEEP, SHALLOW: the sea
+export const COLOR = { INK: 0, WATER: 1, DANGER: 2, DIM: 3, SOFT: 4, FAINT: 5, VOICE: 6, FIRE: 7, OIL: 8, SUN: 9, DEEP: 10, SHALLOW: 11, GLOW: 12 }; // FAINT: contour lines; VOICE: what other people say; FIRE: flames and burning things; OIL: oil and oiled things; SUN: the sun, its rays and its glitter; DEEP, SHALLOW: the sea; GLOW: what shines where nothing should (the sunken shrine)

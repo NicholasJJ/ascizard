@@ -160,6 +160,7 @@ export class AsciiView {
     this._nE = 0;
     this._ext = null;
     this.ink = new Ink(ssx, ssy);
+    this.post = []; // (view, screen) => passes a scene adds after the world is drawn into the text (level/deep.js: murk, shafts of light)
 
     this.ty = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
     this.tx = this.ty * camera.aspect;
@@ -186,6 +187,7 @@ export class AsciiView {
     this._findSteep();
     this._analyze();
     this._drawIcons();
+    for (const pass of this.post) pass(this, this.screen);
   }
 
   /** Where the sun is, and how far from the viewer (metres) shadows are to be worked out: the nearer, the finer. */
@@ -709,7 +711,7 @@ export class AsciiView {
     if (count[sun] >= 2) first = sun; // gold shows up best
     this._markColor = first ? first - 1 : 0;
     if (!first) return CH.SPACE;
-    if (count[first] > seen.length * 0.85) return 35; // solid: #
+    if (first === COLOR.DEEP + 1 && count[first] > seen.length * 0.85) return 35; // solid dark: # (something under the water)
     if (!ruled) return this._stroke(seen, first, count[first]);
     for (let k = 0; k < seen.length; k++) ink.patch[k] = seen[k] === first ? 1 : 0;
     return ink.match(count[first], 2, ruled);

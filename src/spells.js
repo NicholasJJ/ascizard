@@ -137,6 +137,8 @@ export class Spells {
       game.say(def ? `You have not found the glyph ${glyph} yet.` : `${glyph} is just a letter. Nothing happens.`);
       return false;
     }
+    const no = game.refuse?.(glyph); // a place may have its own ideas (under water, fire won't light)
+    if (no) { game.say(no, 4); return false; }
     this._queue({ type: 'write', glyph, cells });
     return true;
   }

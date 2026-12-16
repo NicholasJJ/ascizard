@@ -18,6 +18,7 @@ import { buildDungeon } from './level/dungeon.js';
 import { buildEscape } from './level/escape.js';
 import { buildBeach } from './level/beach.js';
 import { buildShip } from './level/ship.js';
+import { buildDeep } from './level/deep.js';
 import { arrive, remember } from './level/voyage.js';
 import { Home } from './page/Home.js';
 
@@ -27,7 +28,7 @@ import { Home } from './page/Home.js';
 // ?scene=village: the visual test scene, with people to talk to. ?scene=demo:
 // the spell sandbox. ?scene=ship: the deck of your ship, to choose an island from. ?scene=beach: one of them.
 // N in walk mode steps through them.
-const SCENES = { escape: buildEscape, dungeon: buildDungeon, village: buildVillage, beach: buildBeach, ship: buildShip, demo: buildDemo };
+const SCENES = { escape: buildEscape, dungeon: buildDungeon, village: buildVillage, beach: buildBeach, ship: buildShip, deep: buildDeep, demo: buildDemo };
 // ?scene=sketch&name=NAME: walk round a level drawn in /editor.html (not one of the scenes N steps through).
 const SKETCH = async (world, game) => (await import('./level/sketch.js')).loadSketch(world, game);
 
@@ -51,6 +52,10 @@ class Game {
     this.shake = 0; // how hard everything is shaking: dies away by itself
     this.onDeath = null; // a scene's own idea of what happens when you die, after the usual
     this.drawn = []; // (screen, dt) functions a scene has to draw over the view
+    this.recording = null; // being filmed (src/record/): time only moves when the camera says so
+    this.onLeave = null; // (query) => instead of going to another place, if something else wants to know
+    this.refuse = null; // (glyph) => why it can't be written here, if it can't
+    this.swim = null; // (position) => the height of the water's surface there, or null: under it you swim (player/Player.js)
     this.wave = null; // the sea coming up over the view, between one place and another (level/voyage.js)
   }
 
@@ -85,6 +90,8 @@ class Game {
     arrive(this);
     this.say(info.intro ?? 'You know two spells of un-writing: erase and indent. Find glyphs to write with.', 9);
     requestAnimationFrame((t) => this.frame(t));
+    const film = new URLSearchParams(location.search).get('record');
+    if (film) import('./record/director.js').then((m) => m.record(this, film));
   }
 
   say(msg, seconds = 5) {
@@ -216,7 +223,7 @@ class Game {
   frame(now) {
     const dt = Math.min(0.1, (now - this.last) / 1000 || 0);
     this.last = now;
-    this.advance(dt);
+    if (!this.recording) this.advance(dt);
     requestAnimationFrame((t) => this.frame(t));
   }
 
