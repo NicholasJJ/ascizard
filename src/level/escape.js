@@ -20,72 +20,51 @@
 //   the den        a giant spider, asleep. It can be crept past, burnt, or have
 //                  the roof dropped on it
 //   the way out    a cave mouth high on a mountainside, the whole country below,
-//                  and a dragon going home (see overworld.js)
+//                  a dragon going home (see overworld.js), and in the bay at the
+//                  foot of the mountain a ship with nobody aboard. Take her, and
+//                  you can go anywhere (ship.js)
 //
 // North is up the page and -z in the world. The world's origin is where the
 // wizard stands in the cell, east-west; the cave mouth is at z = 0.
+//
+// The floor plan is escape.layout.json. The rock, the masonry and everything
+// made of stone are modelled from it in Blender (art/dungeon.py, which writes
+// escape.art.json); this file furnishes the place and brings it to life. Move a
+// wall in the plan and the art has to be rebuilt: npm run art.
 import * as THREE from 'three';
 import { FLAG } from '../world/World.js';
-import { boxPoints, prismPoints, ellipsoidPoints, rockPoints, offsetPoints as at, mulberry32 } from '../world/shapes.js';
+import { boxPoints, prismPoints, ellipsoidPoints, offsetPoints as at, mulberry32 } from '../world/shapes.js';
 import * as model from './models.js';
 import { spawn, GOBLIN, GIANT_SPIDER, SPIDERLING } from '../combat/creatures.js';
-import { crate, table, oilBarrel, candelabra, brazier, web, pickup, WOOD, STONE } from './props.js';
+import { crate, table, oilBarrel, candelabra, brazier, pickup, WOOD, STONE, SILK } from './props.js';
 import { furnishCell, wallFrame, dirtWall } from './cell.js';
-import { buildOverworld, dragonFlyover, CLIFF, MOUTH_X } from './overworld.js';
+import { buildOverworld, dragonFlyover, ASHORE, WATER } from './overworld.js';
+import { inkLight, paddling } from './coast.js';
+import { prompt, setOut, toShip } from './voyage.js';
+import { loadArt } from './art.js';
+import LAYOUT from './escape.layout.json';
+import ART from './escape.art.json?url';
 import { COLOR } from '../config.js';
 
-const TILE = 2;
+const TILE = LAYOUT.tile;
 const LOW = 3.2; // ceiling of passages and small rooms
 const CELL = 4; // ...of the cell the game starts in (what the opening was drawn for)
 const DOOR = 2.6; // ...of its doorway
-const TALL = 7; // ...of the mess hall and the den
+const TALL = 7; // ...of the mess hall
 const LEDGE = 2.6; // floor of the gallery
-const COLS = 21, ROWS = 35;
-const HOME = 5, EXIT = 15; // the columns the starting cell and the cave mouth are in
+const COLS = LAYOUT.rows[0].length, ROWS = LAYOUT.rows.length;
+const HOME = 5; // the column the starting cell is in
 const X = (col) => (col - HOME) * TILE; // centre of a tile
 const Z = (row) => row * TILE + 1;
 
-// '#' rock   '.' floor under a low ceiling   ':' under a high one   'G' gallery (a platform, under a high one)
-// 'c' the starting cell   'D' its doorway
-function layout() {
-  const grid = Array.from({ length: ROWS }, () => new Array(COLS).fill('#'));
-  const dig = (c0, r0, c1, r1, kind = '.') => {
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) grid[r][c] = kind;
-  };
-  dig(EXIT, 0, EXIT, 4); // the way out
-  dig(4, 3, EXIT - 1, 3); // the crevice: round the north of the den...
-  dig(4, 4, 4, 8); // ...and up from the pool
-  dig(10, 5, 18, 10, ':'); // the den
-  dig(7, 9, 9, 9); // into the den
-  dig(3, 9, 6, 11); // the pool cavern
-  dig(5, 12, 6, 12); dig(6, 13, 6, 13); // down from the mess hall
-  dig(5, 14, 10, 19, ':'); // the mess hall
-  dig(11, 14, 12, 19, 'G'); dig(12, 20, 12, 20, 'G'); // its gallery
-  dig(12, 21, 12, 23, ':'); // the coal chute: a ramp up to the gallery...
-  dig(12, 24, 12, 25); // ...from the store room
-  dig(8, 20, 8, 20); // door between guard post and mess hall
-  dig(7, 21, 10, 24); // the guard post
-  dig(8, 25, 8, 27); // the corridor down to the cells
-  dig(1, 28, 10, 28); // the passage along the cells
-  dig(1, 29, 1, 32); // ...and a side corridor down the far side of the peddler's cell
-  dig(11, 26, 13, 28); // the store room, at its east end
-  dig(HOME - 1, 30, HOME + 1, 32, 'c'); dig(HOME, 29, HOME, 29, 'D'); // the cell the game starts in, and its door
-  dig(HOME - 3, 30, HOME - 2, 32, 'c'); // the peddler's cell, west of it: only a wall of dirt between the two, and no door
-  dig(8, 30, 9, 32); dig(8, 29, 8, 29); // the old prisoner's, to the east
-  return grid;
-}
-
-const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const yawQuat = (a) => ({ x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) });
 
-export function buildEscape(world, game) {
+export async function buildEscape(world, game) {
   const rng = mulberry32(8);
   const rand = (a, b) => a + rng() * (b - a);
-  const grid = layout();
-  const kind = (c, r) => grid[r]?.[c] ?? '#';
-  const open = (c, r) => kind(c, r) !== '#';
+  const art = await loadArt(ART);
 
-  buildOverworld(world);
+  const { sea, H: ground } = buildOverworld(world);
 
   // ---- the rock -------------------------------------------------------------------------
   const floor = world.addConvex({
@@ -96,41 +75,33 @@ export function buildEscape(world, game) {
     backdrop: true,
     flags: FLAG.NO_DEPTH | FLAG.DOTS,
   });
-  const rock = [];
-  const faces = (c, r) => {
-    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) if (open(c + i, r + j)) return true;
-    return false;
+  const SHELL = {
+    // (softer ink than the things and creatures in front of them)
+    cave: { name: 'rock', flags: FLAG.STRATA, color: COLOR.SOFT },
+    stone: { name: 'stone wall', color: COLOR.SOFT },
+    // what stands a few centimetres out of it: arches and mouldings, and the odd block or flagstone
+    ribs: { name: 'stone wall', collide: false, color: COLOR.SOFT },
+    bricks: { name: 'stone wall', collide: false, color: COLOR.FAINT, fade: 9 },
   };
-  /** One block for each run along a row of tiles that `test` picks out. */
-  const runs = (test, y0, y1) => {
-    // the rock right at the cave mouth is shaped to the cliff instead (below)
-    const pick = (c, r) => test(c, r) && !(r <= 2 && Math.abs(X(c) - MOUTH_X) < 5);
-    for (let r = 0; r < ROWS; r++) {
-      for (let c = 0; c < COLS; c++) {
-        if (!pick(c, r)) continue;
-        let e = c;
-        while (e + 1 < COLS && pick(e + 1, r)) e++;
-        rock.push(boxPoints((e - c + 1) * TILE, y1 - y0, TILE, (X(c) + X(e)) / 2, (y0 + y1) / 2, Z(r)));
-        c = e;
-      }
-    }
-  };
-  runs((c, r) => !open(c, r) && faces(c, r), 0, TALL); // walls
-  runs((c, r) => kind(c, r) === '.', LOW, TALL); // the rock over a low ceiling
-  runs((c, r) => kind(c, r) === 'c', CELL, TALL);
-  runs((c, r) => kind(c, r) === 'D', DOOR, TALL);
-  runs((c, r) => kind(c, r) === ':' || kind(c, r) === 'G', TALL, TALL + 0.6); // a high ceiling
-  runs((c, r) => kind(c, r) === 'G', 0, LEDGE); // the gallery itself
-  // the gallery's parapet, and the chute's ramp up to it
-  rock.push(boxPoints(0.25, 0.9, 12, X(11) - 1 + 0.125, LEDGE + 0.45, Z(16) + 1));
-  const rampS = Z(23) + 1, rampN = Z(21) - 1;
-  rock.push([X(12) - 1, X(12) + 1].flatMap((x) => [V(x, 0, rampS), V(x, 0, rampN), V(x, LEDGE, rampN)]));
-  // The cave mouth: the land has a gap in its cliff here (see overworld.js), and
-  // the rock fills it to the same slope, leaving the passage through.
-  const slope = CLIFF / 5;
-  const wedge = (x0, x1, y0) => [x0, x1].flatMap((x) => [V(x, y0, y0 / slope), V(x, y0, 6.2), V(x, CLIFF + 1.2, 5.2), V(x, CLIFF + 1.2, 6.2)]);
-  rock.push(wedge(MOUTH_X - 5.2, MOUTH_X - 1, 0), wedge(MOUTH_X + 1, MOUTH_X + 5.2, 0), wedge(MOUTH_X - 1, MOUTH_X + 1, LOW));
-  world.addConvex({ name: 'rock', pieces: rock, sliceable: false });
+  for (const s of art.shells) world.addMesh({ ...SHELL[s.role], geometry: s.geometry });
+  for (const p of art.props) {
+    if (p.kind === 'web') {
+      const { hub, u, v, spokes, ring, seed } = p;
+      world.addConvex({ name: 'spider web', position: p.at, pieces: p.pieces, ...SILK, anchored: false, web: { hub, u, v, spokes, ring, seed } });
+    } else if (p.kind === 'cocoon') {
+      world.addConvex({ name: 'cocoon', position: p.at, pieces: p.pieces, ...SILK, toughness: 14, density: 0.8, color: COLOR.INK, hang: true });
+    } else if (p.kind === 'roof beam') {
+      // held by the walls at both ends: cut it loose from them and it comes down on whoever is under it
+      const reach = (h) => Math.max(...h.points.map((q) => Math.max(Math.abs(q.x), Math.abs(q.z))));
+      world.addConvex({ name: 'roof beam', position: p.at, pieces: p.pieces, ...WOOD, color: COLOR.SOFT, anchored: (h) => reach(h) > 4 });
+    } else if (p.kind === 'mushroom') {
+      world.addConvex({ name: 'mushroom', position: p.at, pieces: p.pieces, toughness: 6, flammable: 0.5, density: 0.4 });
+    } else world.addConvex({
+      name: p.kind, position: p.at, pieces: p.pieces, ...STONE, flags: FLAG.STRATA, // (drawn as rock is: an outline, not every facet)
+      hang: p.kind === 'stalactite',
+      ...(p.rotten ? { toughness: 5 } : {}), // cheap to cut through
+    });
+  }
 
   // ---- the cell the game begins in --------------------------------------------------------
   // The wizard starts rooted in front of its west wall, three metres back and
@@ -224,9 +195,6 @@ export function buildEscape(world, game) {
   crate(world, X(12) + 0.4, LEDGE, Z(14) - 0.3);
 
   // ---- the caves ---------------------------------------------------------------------------------
-  for (const [c, r, dx, dz, s] of [[3, 9, -0.5, -0.4, 0.7], [6, 11, 0.4, 0.5, 0.6], [5, 12, -0.6, 0.2, 0.5], [9, 9, 0.2, 0.6, 0.45], [3, 11, -0.4, 0.5, 0.8], [13, 3, 0, 0.5, 0.4], [4, 4, 0.5, 0, 0.4]]) {
-    world.addConvex({ name: 'boulder', position: [X(c) + dx, -0.1, Z(r) + dz], pieces: [rockPoints(rng, s, s * 0.8, s * 0.9)], ...STONE });
-  }
   const pool = { x: X(4) - 0.2, z: Z(10) + 0.3 };
   world.addConvex({
     name: 'pool', position: [pool.x, 0, pool.z], pieces: [prismPoints(1.7, 1.7, 0.05, 14, 0)],
@@ -241,19 +209,14 @@ export function buildEscape(world, game) {
   });
   pickup(world, '^', [dead.x + 0.2, 1.0, dead.z - 0.3]);
   // the crevice round the den is webbed shut, and something small lives in it
-  web(world, X(4), Z(8), 'x', LOW);
-  web(world, X(4), Z(5), 'x', LOW);
-  web(world, X(10), Z(3), 'z', LOW);
-  spawn(world, SPIDERLING, X(7), Z(3), -Math.PI / 2);
+  spawn(world, SPIDERLING, X(7), Z(3), 0, 1.6, { climb: { x: 0, y: 0.3, z: -1 } });
 
   // ---- the den -------------------------------------------------------------------------------------
   const nest = { x: X(16), z: Z(8) }; // over against the east wall: the way round is by the north one
   const giant = spawn(world, GIANT_SPIDER, nest.x, nest.z, 2.2, 0, { asleep: true });
-  // the roof over it is rotten with stalactites: held by their roots
-  for (const [dx, dz, len, r] of [[0.2, -0.2, 3.4, 0.55], [-1.1, 0.9, 2.8, 0.45], [1.2, 0.8, 3.0, 0.5], [3.6, -2.4, 2.2, 0.35], [-4.4, 1.8, 2.5, 0.4]]) {
-    world.addConvex({ name: 'stalactite', position: [nest.x + dx, TALL, nest.z + dz], pieces: [prismPoints(0.05, r, len, 8, -len)], ...STONE, toughness: 12, hang: true }); // rotten: cheap to cut
-  }
-  spawn(world, SPIDERLING, X(12), Z(10), 1.2, 0, { asleep: true });
+  // her young are all over the walls
+  spawn(world, SPIDERLING, X(12), Z(8), 0, 3.5, { climb: { x: -1, y: 0.2, z: 0.5 } });
+  spawn(world, SPIDERLING, X(15), Z(8), 0, 4, { climb: { x: 0, y: 0.3, z: 1 } });
   spawn(world, SPIDERLING, X(14), Z(10) + 0.3, -0.4, 0, { asleep: true });
   for (let i = 0; i < 6; i++) {
     const s = rand(0.3, 0.5);
@@ -286,8 +249,24 @@ export function buildEscape(world, game) {
     [(p) => p.x > X(7) - 1 && p.z < Z(10) && p.z > Z(8), () => game.say('It opens out ahead. Something very large is asleep in there. It hears better than it sees.', 10)],
     [(p) => p.z < Z(2), () => game.say('Daylight.', 4)],
     [(p) => p.z < -2, () => dragonFlyover(world, game)],
-    [(p) => p.z < -13, () => game.say('The whole country lies below you: a lake, a village, a castle on its hill, and far out on the water an island that is all one mountain. The dragon went home to it.', 14)],
+    [(p) => p.z < -13, () => game.say('The whole country lies below you: a village, a castle on its hill, and far out on the water an island that is all one mountain. The dragon went home to it. In the bay at the foot of the slope lies a ship, with her sails set and nobody on deck.', 16)],
+    [(p) => Math.hypot(p.x - ASHORE.x, p.z - ASHORE.z) < 26, () => game.say('A rowing boat, pulled up on the shingle. Whoever left it is not coming back down this way in a hurry.', 8)],
   ];
+  // Out of doors everything is drawn by the light of the sun on the sea; in the mountain there isn't any.
+  let out = null;
+  function outdoors(z) {
+    sea.sleep(z > 14);
+    const now = z < 0.5;
+    if (now === out) return;
+    out = now;
+    if (now) inkLight(game, sea, 60);
+    else game.view.shadows = game.view.hatched = game.view.inked = false;
+  }
+  const wade = paddling(game, (x, z) => (z > -100 ? -1 : WATER - ground(x, z)));
+  const atBoat = () => Math.hypot(game.player.position.x - ASHORE.x, game.player.position.z - ASHORE.z) < 7;
+  game.use = () => { if (!atBoat()) return; setOut(); toShip(game, 'escape'); };
+  game.drawn.push((screen) => { if (game.mode === 'walk' && !game.wave && game.player && atBoat()) prompt(screen, 'F: row out and take the ship'); });
+
   floor.update = (ent, dt) => {
     if (game.home?.rooted) return; // the opening is still going on in the cell: nothing out here has started
     // without the opening (?home=off) nobody takes down the blank sheet it hangs behind the bars
@@ -295,6 +274,8 @@ export function buildEscape(world, game) {
     post(dt);
     mess(dt);
     const p = game.player.position;
+    outdoors(p.z);
+    wade();
     for (let i = once.length - 1; i >= 0; i--) {
       if (once[i][0](p)) { once[i][1](); once.splice(i, 1); }
     }

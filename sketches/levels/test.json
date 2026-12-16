@@ -1,0 +1,22 @@
+{
+  "name": "test",
+  "about": "",
+  "knows": "#~^@",
+  "blocks": [
+    {"of":"air","x":18,"y":0,"z":18,"w":4,"h":7,"d":2,"look":"stone"},
+    {"of":"rock","shape":"ramp","x":18,"y":0,"z":18,"w":4,"h":2.6,"d":2}
+  ],
+  "things": [],
+  "paths": [],
+  "notes": [],
+  "view": {
+    "layout": "solid",
+    "level": 0,
+    "slice": null,
+    "at": [20,3.5,19],
+    "yaw": 0.6,
+    "pitch": 0.9,
+    "dist": 24,
+    "scale": 0.028
+  }
+}

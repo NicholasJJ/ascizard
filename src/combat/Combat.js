@@ -11,6 +11,7 @@
 //    creature can do (see creatures.js).
 import * as THREE from 'three';
 import { measure } from '../world/carve.js';
+import { cling, letGo } from './climb.js';
 import { alert, disturb } from './creatures.js';
 import { COLOR } from '../config.js';
 
@@ -95,6 +96,7 @@ export class Combat {
   /** kind: 'magic' | 'fire' | 'blow' */
   damage(ent, amount, kind = 'magic') {
     if (!(amount > 0) || ent.removed) return;
+    ent.onHurt?.(amount, kind);
     const c = ent.creature;
     if (c && !c.dead) {
       c.hp -= amount;
@@ -127,6 +129,8 @@ export class Combat {
     this.creatures = this.creatures.filter((e) => e !== ent);
     if (ent.removed) return;
     ent.name = `dead ${c.kind}`;
+    letGo(ent, this.game.world); // if it was on a wall, it isn't now
+    if (c.leap) { c.leap = null; ent.body.setBodyType(this.game.world.R.RigidBodyType.Dynamic, true); }
     ent.update = null;
     this.game.world.stripIcons(ent);
     const body = ent.body;
@@ -264,9 +268,12 @@ export class Combat {
       c.yaw = c.homeYaw;
       ent.body.setTranslation(c.home, true);
       ent.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      c.leap = null;
+      if (c.perch && !c.climb) cling(ent, game.world, c.perch.from, c.perch.dir);
       this.retint(ent);
     }
     game.say('You die. The page turns back, and you are standing where you began.', 8);
+    game.onDeath?.();
   }
 
   // ---- every frame --------------------------------------------------------------
@@ -288,7 +295,7 @@ export class Combat {
     const { game } = this;
     const pp = game.player.position;
     for (const ent of game.world.entities.values()) {
-      if (ent.type !== 'dynamic' || ent.kind !== 'convex' || ent.creature) continue;
+      if (ent.type !== 'dynamic' || ent.kind !== 'convex' || ent.creature || ent.soft) continue; // (soft: wet and floppy, and does no harm)
       const v = ent.body.linvel();
       const speed = Math.hypot(v.x, v.y, v.z);
       // Something carrying fire that comes down hard (a lamp off its chain) bursts:

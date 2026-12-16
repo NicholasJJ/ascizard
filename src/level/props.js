@@ -72,10 +72,20 @@ export function brazier(world, x, z, tall = 2.3) {
   });
 }
 
-/** A sheet of spider web right across a passage: `across` = 'x' or 'z', the axis it spans. */
+/** What spider webs and the things wrapped in them are made of: next to nothing, and it goes up like tinder. */
+export const SILK = { toughness: 20, flammable: 4, density: 0.2, color: COLOR.SOFT };
+
+/**
+ * A spider web right across a passage: `across` = 'x' or 'z', the axis it
+ * spans. The sheet is solid; only its threads are drawn (see World.js).
+ */
 export function web(world, x, z, across, height, width = 2) {
-  const sheet = across === 'z' ? boxPoints(0.06, height, width, 0, height / 2, 0) : boxPoints(width, height, 0.06, 0, height / 2, 0);
-  return world.addConvex({ name: 'spider web', position: [x, 0, z], pieces: [sheet], toughness: 5, flammable: 4, fill: 'x', color: COLOR.DIM, anchored: false });
+  const thick = 0.016;
+  const sheet = across === 'z' ? boxPoints(thick, height, width, 0, height / 2, 0) : boxPoints(width, height, thick, 0, height / 2, 0);
+  return world.addConvex({
+    name: 'spider web', position: [x, 0, z], pieces: [sheet], ...SILK, anchored: false,
+    web: { hub: [0, height * 0.48, 0], u: across === 'z' ? [0, 0, 1] : [1, 0, 0], v: [0, 1, 0], spokes: 16, ring: 0.17, seed: (x * 3.1 + z * 7.7) % 50 },
+  });
 }
 
 const GLYPH_COLOR = { '#': COLOR.WATER, '~': COLOR.OIL, '^': COLOR.FIRE };

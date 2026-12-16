@@ -2,6 +2,7 @@
 // id/normal/depth buffer (see ascii/AsciiView.js), plus a Rapier physics world.
 import * as THREE from 'three';
 import { buildHull, components } from './convex.js';
+import { FOV_Y, SSY, VIEW_ROWS } from '../config.js';
 
 /** Per-entity render flags, looked up by id while turning the buffer into text. */
 export const FLAG = {
@@ -11,6 +12,11 @@ export const FLAG = {
   GLYPH: 8, // cells it covers are drawn with its fill character
   DOTS: 16, // blank cells get a sparse dot lattice (ground texture)
   TERRAIN: 32, // smooth landscape: no crease lines, but steep parts are outlined and hatched
+  THREAD: 128, // nothing but thin lines (a cobweb): drawn as strokes, not as the outline of something
+  STRATA: 64, // living rock: faint level lines follow its shape, like beds of stone
+  INK: 256, // the sea and the sky: its shader draws its own marks, which become the characters most like them (see ascii/ink.js)
+  TONE: 512, // the sides of it away from the sun are hatched in
+  INDOORS: 1024, // the sun has nothing to do with it
 };
 
 /**
@@ -47,13 +53,66 @@ const VERT = /* glsl */ `
 const FRAG = /* glsl */ `
   uniform float uId;
   uniform float uFlat;
+  uniform float uFade;
   varying vec3 vNormal;
   varying float vDepth;
   void main() {
+    if (vDepth > uFade) discard; // detail too fine to be worth drawing from here
     vec3 n = uFlat > 0.5 ? vec3(0.0, 0.0, 1.0) : normalize(vNormal);
     gl_FragColor = vec4(uId, n.x, n.y, vDepth);
   }
 `;
+
+// A cobweb: the same, but only its threads are there. They are worked out from
+// where on the sheet a point is - spokes out from a hub, and sagging rings
+// between them - so however the sheet is cut the pattern carries on unbroken.
+// Threads are always about a sub-pixel wide, however near or far, and rings
+// that would run together in the distance are thinned out.
+const WEB_VERT = /* glsl */ `
+  varying vec3 vNormal;
+  varying float vDepth;
+  varying vec3 vLocal;
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vNormal = normalMatrix * normal;
+    vDepth = -mv.z;
+    vLocal = position;
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+const WEB_FRAG = /* glsl */ `
+  uniform float uId;
+  uniform vec3 uHub, uU, uV;
+  uniform float uSpokes, uRing, uSeed, uPixel;
+  varying vec3 vNormal;
+  varying float vDepth;
+  varying vec3 vLocal;
+  void main() {
+    vec3 d = vLocal - uHub;
+    vec2 p = vec2(dot(d, uU), dot(d, uV));
+    float r = length(p);
+    float px = vDepth * uPixel; // how wide a sub-pixel is here, in metres
+    // Text is a coarse net to catch a web in: spokes closer than a few characters apart are dropped (every other
+    // one, then every other one of those), and rings are opened out until they are a few lines apart.
+    float spokes = uSpokes;
+    for (int i = 0; i < 3; i++) if (6.2831853 / spokes * r < px * 14.0 && spokes > 5.0) spokes *= 0.5;
+    float a = (atan(p.y, p.x) / 6.2831853 + 0.5) * spokes;
+    float turn = 6.2831853 / spokes;
+    float k = floor(a), f = a - k;
+    float lean = 0.16 * sin(uSeed + k * 2.4) * f * (1.0 - f); // no two gaps quite the same
+    float spoke = min(f, 1.0 - f) * turn * r;
+    float sag = 1.0 + 0.9 * f * (1.0 - f) * min(1.0, turn) + lean;
+    float gap = uRing;
+    for (int i = 0; i < 6; i++) if (gap < px * 22.0) gap *= 2.0;
+    float q = r * sag / gap + 0.5;
+    float ring = abs(fract(q) - 0.5) * gap;
+    bool thread = spoke < px * 0.75 || (ring < px * 0.75 && q > 1.0);
+    if (!thread) discard;
+    vec3 n = normalize(vNormal);
+    gl_FragColor = vec4(uId, n.x, n.y, vDepth);
+  }
+`;
+const SUB_PIXEL = (2 * Math.tan((FOV_Y * Math.PI) / 360)) / (VIEW_ROWS * SSY); // ...one metre away
 
 const UNIT_SPHERE = new THREE.SphereGeometry(1, 10, 7);
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -75,10 +134,11 @@ export class World {
     this.scene = new THREE.Scene();
     this.entities = new Map();
     this.nextId = 1;
-    this.flags = new Uint8Array(1024);
+    this.flags = new Uint16Array(1024);
     this.fill = new Uint16Array(1024);
     this.color = new Uint8Array(1024);
     this.dead = [];
+    this.sea = null; // { prepare(gl, camera, view) }: what has to be drawn before the world is (see world/sea.js)
     this.game = null; // set by main: { say(), onHit(), player }
   }
 
@@ -95,13 +155,23 @@ export class World {
       this.color = grow(this.color);
     }
     ent.id = id;
-    ent.flags = ent.flags ?? 0;
+    ent.flags = (ent.flags ?? 0) | (ent.web ? FLAG.THREAD | FLAG.EDGELESS : 0);
     this.flags[id] = ent.flags;
     this.fill[id] = ent.fill ? ent.fill.charCodeAt(0) : 0;
     this.color[id] = ent.color ?? 0;
     ent.group = new THREE.Group();
-    ent.material = new THREE.ShaderMaterial({
-      uniforms: { uId: { value: id }, uFlat: { value: ent.flags & FLAG.FLAT ? 1 : 0 } },
+    const w = ent.web;
+    // (something may bring a shader of its own: see world/sea.js)
+    ent.material = new THREE.ShaderMaterial(ent.shader ? { ...ent.shader, uniforms: { uId: { value: id }, ...ent.shader.uniforms } } : w ? {
+      uniforms: {
+        uId: { value: id }, uPixel: { value: SUB_PIXEL }, uSpokes: { value: w.spokes }, uRing: { value: w.ring }, uSeed: { value: w.seed },
+        uHub: { value: new THREE.Vector3(...w.hub) }, uU: { value: new THREE.Vector3(...w.u) }, uV: { value: new THREE.Vector3(...w.v) },
+      },
+      vertexShader: WEB_VERT,
+      fragmentShader: WEB_FRAG,
+      side: THREE.DoubleSide,
+    } : {
+      uniforms: { uId: { value: id }, uFlat: { value: ent.flags & FLAG.FLAT && !(ent.flags & FLAG.TONE) ? 1 : 0 }, uFade: { value: ent.fade ?? 1e9 } },
       vertexShader: VERT,
       fragmentShader: FRAG,
     });
@@ -116,7 +186,8 @@ export class World {
    * A solid made of convex pieces.
    * opts: { name, pieces: Vector3[][] | hulls, position, rotation, type: 'fixed'|'dynamic',
    *         sliceable, anchored, fill, flags, color, density, friction, linvel, angvel,
-   *         toughness, partTough, core, flammable, lit, hang, onCut }
+   *         toughness, partTough, core, flammable, lit, hang, onCut,
+   *         web: { hub, u, v, spokes, ring, seed } (a sheet drawn as a cobweb, in its own space) }
    * A piece's point array may carry a `.part` name ("armR", "candle"); it stays
    * with every fragment the piece is ever cut into. It may also carry a `.bone`
    * name: such pieces can be posed (see bones, below).
@@ -143,7 +214,10 @@ export class World {
       type,
       body: this.physics.createRigidBody(desc),
       sliceable: o.sliceable ?? true,
+      // what holds a fixed thing up: true = its base, 'ends' = its base or its top, false = nothing needs to,
+      // or a function saying whether a given hull of it is fastened to something
       anchored: o.anchored ?? type === 'fixed',
+      web: o.web,
       pushable: type === 'dynamic',
       density: o.density ?? 1,
       friction: o.friction ?? 0.8,
@@ -160,7 +234,9 @@ export class World {
       // Part of a bigger thing whose icon stands for all of it (a castle's
       // towers): hidden whenever that entity is drawn as its icon.
       hideWith: o.hideWith,
+      hatch: o.hatch?.charCodeAt(0), // what its shaded sides are filled with, if it has FLAG.TONE
       noShadow: !!o.noShadow,
+      noMirror: !!o.noMirror, // not worth showing in the sea
       update: o.update,
       fine: !!o.fine, // a model with small parts (see buildHull, and AsciiView's silhouette rule)
       talk: o.talk, // id of this character's dialogue script, if it can be spoken to
@@ -172,6 +248,7 @@ export class World {
       flammable: o.flammable ?? 0, // 0 = won't burn unless oiled; 1 = wood
       lit: !!o.lit, // carries open flames: its pieces named "flame" set light to what they touch
       hang: !!o.hang, // held up from its top (a chandelier), not its base
+      bendy: !!o.bendy, // what is still attached is judged as it is bent, not as it was modelled (see _posedComponents)
       onCut: o.onCut, // (ent, chunks, world) after a spell has cut it
     });
     ent.anchorY = o.anchorY ?? Math.min(...hulls.map((h) => h.minY));
@@ -248,6 +325,50 @@ export class World {
       const c = heights[(j + 1) * (n + 1) + i], d = heights[(j + 1) * (n + 1) + i + 1];
       return u + v <= 1 ? a + u * (b - a) + v * (c - a) : d + (1 - u) * (c - d) + (1 - v) * (b - d);
     };
+    return ent;
+  }
+
+  /**
+   * A modelled shape of any kind (rock walls, vaults: see level/art.js), in
+   * world space. It isn't made of convex pieces, so it can't be cut.
+   * opts: { name, geometry, flags, color, collide (default true), backdrop,
+   *         fade: how far off it stops being drawn,
+   *         boxes: [[x0, y0, z0, x1, y1, z1]] to bump into instead of the shape itself }
+   */
+  addMesh(o) {
+    const ent = this._register({
+      kind: 'mesh',
+      name: o.name ?? 'rock',
+      type: 'fixed',
+      body: this.physics.createRigidBody(this.R.RigidBodyDesc.fixed()),
+      sliceable: false,
+      pushable: false,
+      backdrop: !!o.backdrop,
+      flags: o.flags,
+      color: o.color,
+      fade: o.fade,
+      hatch: o.hatch?.charCodeAt(0),
+      noShadow: !!o.noShadow,
+      noMirror: !!o.noMirror,
+      shader: o.shader,
+      update: o.update,
+    });
+    if (o.boxes) {
+      for (const [x0, y0, z0, x1, y1, z1] of o.boxes) {
+        this.physics.createCollider(
+          this.R.ColliderDesc.cuboid((x1 - x0) / 2, (y1 - y0) / 2, (z1 - z0) / 2).setTranslation((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2).setFriction(0.9).setCollisionGroups(groups(GROUP.WORLD, 0xffff)),
+          ent.body,
+        );
+      }
+    } else if (o.collide !== false) {
+      const g = o.geometry;
+      this.physics.createCollider(
+        this.R.ColliderDesc.trimesh(g.getAttribute('position').array, new Uint32Array(g.index.array)).setFriction(0.9).setCollisionGroups(groups(GROUP.WORLD, 0xffff)),
+        ent.body,
+      );
+    }
+    ent.group.add(new THREE.Mesh(o.geometry, ent.material));
+    ent.group.updateMatrixWorld();
     return ent;
   }
 
@@ -387,6 +508,26 @@ export class World {
   }
 
   /**
+   * What still hangs together, judged by how a thing is bent right now instead
+   * of how it was modelled. For something long that curls (a kraken's arm) it
+   * matters: straighten it out again in your mind and the two sides of a thin
+   * cut at a bend would touch.
+   */
+  _posedComponents(ent, hulls) {
+    const back = new Map(), posed = [];
+    for (const hull of hulls) {
+      const { position, quaternion } = (hull.bone && ent.bones?.get(hull.bone))?.group ?? {};
+      const copy = buildHull(hull.points.map((p) => (position ? p.clone().applyQuaternion(quaternion).add(position) : p.clone())), ent.fine);
+      if (!copy) { hull.geometry.dispose(); continue; } // too thin a sliver to be anything
+      back.set(copy, hull);
+      posed.push(copy);
+    }
+    const comps = components(posed).map((c) => c.map((copy) => back.get(copy)));
+    for (const copy of posed) copy.geometry.dispose();
+    return comps;
+  }
+
+  /**
    * Replace an entity's pieces after a carve. Pieces that no longer touch the
    * rest break off into their own dynamic bodies; for anchored (fixed) entities
    * anything no longer connected to the base breaks off.
@@ -398,14 +539,16 @@ export class World {
       this.remove(ent, true);
       return [];
     }
-    const comps = components(hulls);
+    const comps = ent.bendy ? this._posedComponents(ent, hulls) : components(hulls);
     let stay = [];
     let leave = [];
     if (ent.type === 'fixed') {
       for (const c of comps) {
         // held by its base; or (hang) by its top; or (anchored: 'ends', like bars set in stone) by either
         const base = (h) => h.minY <= ent.anchorY + 0.05, top = (h) => topOf(h) >= ent.anchorTop - 0.05;
-        const holds = !ent.anchored || c.some((h) => (ent.anchored === 'ends' ? base(h) || top(h) : ent.hang ? top(h) : base(h)));
+        const fast = typeof ent.anchored === 'function' ? ent.anchored
+          : (h) => (ent.anchored === 'ends' ? base(h) || top(h) : ent.hang ? top(h) : base(h));
+        const holds = !ent.anchored || c.some(fast);
         (holds ? stay : leave).push(c);
       }
     } else {
@@ -436,6 +579,7 @@ export class World {
         partTough: ent.partTough,
         flammable: ent.flammable,
         lit: ent.lit && c.some((h) => h.part === 'flame'),
+        web: ent.web,
         fine: ent.fine,
         linvel: moving ? ent.body.linvel() : null,
         angvel: moving ? ent.body.angvel() : null,

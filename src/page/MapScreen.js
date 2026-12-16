@@ -2,7 +2,7 @@
 // same numbers the land itself is built from (level/overworld.js), with a mark
 // where the wizard is standing and an X on the island where the treasure is.
 import { COLS, ROWS, COLOR } from '../config.js';
-import { height, PLACES, VALLEY, WATER, MOUTH_X, SEA_R, LAKE_R, FOREST_R } from '../level/overworld.js';
+import { height, PLACES, VALLEY, WATER, MOUTH_X, FOREST_R } from '../level/overworld.js';
 
 const TOP = 3, MAP_ROWS = ROWS - 6; // rows of the screen the land is drawn on
 const X0 = -700, PER_COL = 1400 / COLS; // metres: the west edge, and one column
@@ -28,8 +28,7 @@ export class MapScreen {
         const x = X0 + (c + 0.5) * PER_COL, z = Z0 + (r + 0.5) * PER_ROW;
         const h = height(x, z), up = h - VALLEY;
         let ch = ' ', color = COLOR.FAINT;
-        const wet = (far(x, z, PLACES.lair) < SEA_R && h < WATER) || far(x, z, PLACES.lake) < LAKE_R * 0.93;
-        if (wet) { ch = '~'; color = COLOR.WATER; }
+        if (h < WATER) { ch = '~'; color = COLOR.WATER; }
         else if (up > 190) { ch = 'A'; color = COLOR.SOFT; }
         else if (up > 95) { ch = '^'; color = COLOR.SOFT; }
         else if (up > 45) { ch = 'n'; color = COLOR.DIM; }
@@ -71,7 +70,7 @@ export class MapScreen {
     screen.write(22, 1, '"All of it is on the island. Mind what sits on it."', COLOR.VOICE);
     mark(PLACES.village, 'n', 'the village');
     mark(PLACES.castle, 'M', 'the castle', COLOR.INK, -1);
-    mark({ x: PLACES.lake.x - 40, z: PLACES.lake.z }, '', 'the lake', COLOR.WATER);
+    mark({ x: PLACES.lake.x - 40, z: PLACES.lake.z }, '', 'the bay', COLOR.WATER);
     mark(PLACES.forest, '', 'the forest', COLOR.SOFT);
     mark({ x: MOUTH_X, z: 0 }, 'O', "the Don's dungeon", COLOR.INK);
     mark(PLACES.lair, 'X', 'dig here', COLOR.DANGER);

@@ -2,16 +2,17 @@
 //
 // In edit mode, ordinary letters typed onto the screen are speech. Each
 // keystroke makes a little splash; when you stop (Enter, or a pause) the words
-// fade and whoever you were talking to answers on the lines beneath, typed out,
-// like a chain of text messages. What they say comes from plain-text scripts in
-// /dialogue (see README.md there): each character listens for keywords.
+// fade and whoever you were talking to answers in a speech bubble, typed out a
+// remark at a time. What they say comes from plain-text scripts in /dialogue
+// (see README.md there): each character listens for keywords.
 //
 // After a few seconds of silence the keywords a character is listening for
-// drift up from them like smoke, as a hint.
+// come up round them in thought bubbles, as a hint.
 //
 // Everything here is drawn in screen space, over the view: it is talk, not
 // part of the world's text, so spells don't touch it.
 import { COLS, VIEW_ROWS, COLOR } from '../config.js';
+import { wrap, bubbleSize, placeBubble, drawBubble } from '../ascii/bubble.js';
 import { parseScript, matchTopic } from './parse.js';
 
 // every script file, by character id (its file name)
@@ -23,11 +24,17 @@ const HEAR_RANGE = 14; // metres
 const NEAR_RANGE = 7; // someone this close is who you are talking to even if you typed elsewhere
 const REPLY_DELAY = 0.45;
 const TYPE_SPEED = 34; // characters per second of a reply
-const REPLY_WIDTH = 46;
+const REPLY_WIDTH = 38;
+const REPLY_ROWS = 16; // as tall as a speech bubble gets: after that the top of it scrolls away
+const BEAT = 0.55; // pause between one remark and the next
 const YOUR_HOLD = 0.5, FADE = 1.3;
-const WISP_AFTER = 3.5; // seconds of silence before keywords start to rise
-const WISP_EVERY = 1.8; // far enough apart that one word has risen clear before the next starts
-const WISP_LIFE = 5.5;
+const HINT_AFTER = 3.5; // seconds of silence before keywords start to come up
+const HINT_EVERY = 1.3;
+const HINT_LIFE = 7;
+const HINTS = 3; // most of them up at once
+// where a hint's bubble may go, measured from whoever is thinking it to the bubble's near corner:
+// [columns, rows up], to the left of them if negative. The first one that is free is used.
+const HINT_SLOTS = [[2, 5], [-2, 5], [4, 9], [-4, 9], [14, 6], [-14, 6], [0, 13], [8, 2], [-8, 2]];
 
 export class Dialogue {
   constructor(game) {
@@ -39,13 +46,14 @@ export class Dialogue {
     }
     this.memory = new Map(); // entity id -> Map(topic -> times heard)
     this.draft = null; // what you are typing: { c, r, rows: [string], idle }
-    this.lines = []; // speech on screen: { who, c, r, text, delay, shown, state, t, hold }
+    this.lines = []; // what you said, fading: { c, r, text, t }
+    this.bubbles = new Map(); // entity -> what they are saying (see _speak)
     this.sparks = []; // the splash from each keystroke
-    this.wisps = []; // keyword hints
+    this.hints = []; // keywords in thought bubbles: { ent, text, w, dc, dr, phase, age, life }
     this.partner = null; // who answered last
     this.silence = 0;
-    this.wispTimer = 0;
-    this.wispIndex = 0;
+    this.hintTimer = 0;
+    this.hintIndex = 0;
   }
 
   // ---- typing --------------------------------------------------------------
@@ -68,6 +76,7 @@ export class Dialogue {
     if (!this.draft) {
       if (ch === ' ') return null;
       this.draft = { c: Math.min(caret.c, COLS - 12), r: caret.r, rows: [''], idle: 0 };
+      this.lines = this.lines.filter((l) => Math.abs(l.r - caret.r) > 1); // the last thing said makes way
     }
     const d = this.draft;
     d.idle = 0;
@@ -118,46 +127,62 @@ export class Dialogue {
     this.draft = null;
     const text = d.rows.join('').trim();
     if (!text) return;
-    d.rows.forEach((row, i) => {
-      this.lines.push({ who: 'you', c: d.c, r: d.r + i, text: row, delay: 0, shown: row.length, state: 'hold', t: 0, hold: YOUR_HOLD });
-    });
-    const below = d.r + d.rows.length;
+    d.rows.forEach((row, i) => this.lines.push({ c: d.c, r: d.r + i, text: row, t: 0 }));
+    this._caretTo(d.c, d.r); // the next thing you say goes where this was
+    if (this.game.hear?.(text)) return; // (a scene may be listening for something itself: where to sail to)
     const listener = this._listener(d.c, d.c + d.rows[0].length, d.r);
     if (!listener) {
       this.game.say('Your words drift off. No one is close enough to hear.');
-      this._caretTo(d.c, below);
       return;
     }
     this.partner = listener;
     this.silence = 0;
-    for (const w of this.wisps) w.life = Math.min(w.life, w.age + 0.6); // the hints clear when talk starts
+    for (const h of this.hints) h.life = Math.min(h.life, h.age + 0.3); // the hints clear when talk starts
+    this._speak(listener, this._reply(listener, text), [{ c0: d.c - 1, r0: d.r, c1: d.c + Math.max(d.rows[0].length, 16), r1: d.r + d.rows.length - 1 }]);
+  }
 
-    // lay the reply out underneath, wrapped, and type it line after line
-    const c = Math.min(d.c, COLS - 34);
-    const width = Math.min(REPLY_WIDTH, COLS - 1 - c);
-    const rows = this._reply(listener, text).flatMap((line) => wrap(line, width));
-    let r = below;
-    const overflow = r + rows.length - (VIEW_ROWS - 1);
-    if (overflow > 0) { this._scroll(overflow); r -= overflow; }
-    for (const old of this.lines) if (old.who === 'them' && old.state !== 'fade') old.hold = Math.min(old.hold, old.t + 1.5);
-    let delay = REPLY_DELAY;
-    const total = rows.reduce((n, row) => n + row.length, 0);
-    for (const row of rows) {
-      this.lines.push({ who: 'them', c, r: r++, text: row, delay, shown: 0, state: 'typing', t: 0, hold: 3 + total * 0.055 });
-      delay += row.length / TYPE_SPEED + 0.12;
-    }
-    this._caretTo(d.c, r); // your next line goes under theirs
+  /**
+   * Someone says some remarks, one after the other, in one bubble. Its place is
+   * settled here, for all of it, so that it doesn't jump about as it fills.
+   */
+  _speak(ent, remarks, avoid = []) {
+    const paras = remarks.map((line) => wrap(line, REPLY_WIDTH)).filter((rows) => rows.length);
+    if (!paras.length) return;
+    const all = paras.flat();
+    const w = Math.max(...all.map((row) => row.length));
+    const total = all.reduce((n, row) => n + row.length, 0);
+    const full = Math.min(REPLY_ROWS, all.length + paras.length - 1);
+    const at = this._mouth(ent);
+    const size = bubbleSize(w, full);
+    const spot = placeBubble(size, at, [...avoid, ...(this.game.keepClear ?? [])]);
+    this.bubbles.set(ent, {
+      paras, w, full, side: spot.side,
+      dc: spot.c - at.c, dr: spot.r - at.r, // from whoever is speaking to the bubble's corner
+      n: 0, shown: 0, wait: REPLY_DELAY, // how many remarks are done, how much of the next has been said, and the pause before it
+      state: 'typing', t: 0, hold: 3 + total * 0.055,
+    });
   }
 
   _caretTo(c, r) {
     const { editor } = this.game;
     if (this.game.mode !== 'edit') return;
-    if (r > VIEW_ROWS - 1) { this._scroll(r - (VIEW_ROWS - 1)); r = VIEW_ROWS - 1; }
     editor.anchor = null;
-    editor.caret = { c: Math.min(c, COLS - 1), r };
+    editor.caret = { c: Math.min(c, COLS - 1), r: Math.max(0, Math.min(VIEW_ROWS - 1, r)) };
   }
 
-  /** Move the whole conversation up to make room at the bottom. */
+  /** The point on screen someone's words come from, in cells. Someone out of view speaks from the edge of it. */
+  _mouth(ent) {
+    const { view, player } = this.game;
+    const v = ent.voiceAt, t = ent.body.translation();
+    const p = v ? { x: v.x, y: v.y + 0.14, z: v.z } : { x: t.x, y: t.y + (ent.box ? ent.box.max.y : 1.6) + 0.08, z: t.z };
+    const at = view.project(p);
+    if (at && at.c >= 0 && at.c < COLS && at.r >= -3 && at.r < VIEW_ROWS) return at;
+    const m = view.camera.matrixWorld.elements, e = player.eye;
+    const right = (p.x - e.x) * m[0] + (p.y - e.y) * m[1] + (p.z - e.z) * m[2];
+    return { c: right < 0 ? 0 : COLS - 1, r: at ? Math.max(8, Math.min(VIEW_ROWS - 4, at.r)) : VIEW_ROWS / 2, depth: 1 };
+  }
+
+  /** Move what is being typed up, to make room at the bottom. */
   _scroll(n) {
     for (const line of this.lines) line.r -= n;
     this.lines = this.lines.filter((line) => line.r >= 0);
@@ -245,27 +270,42 @@ export class Dialogue {
     return near;
   }
 
-  _wisp(focus) {
+  _hint(focus) {
     const script = this.scripts.get(focus.ent.talk);
     if (!script) return;
     const heard = this.memory.get(focus.ent.id);
     const open = this._available(script).filter((t) => !t.hidden);
     // things not yet talked about first
     const fresh = open.filter((t) => !heard?.get(t));
-    const pool = fresh.length ? fresh : open;
-    if (!pool.length || this.wisps.length >= 4) return;
-    const i = this.wispIndex++;
-    const word = pool[i % pool.length].keywords[0];
-    const side = i % 2 ? 1 : -1; // alternately to the left and right of them
-    this.wisps.push({
-      text: word,
-      x: focus.c - word.length / 2 + side * (2 + Math.random() * 5),
-      y: focus.top - 0.5,
-      vy: -(1.5 + Math.random() * 0.3),
-      phase: Math.random() * 6.28,
-      age: 0,
-      life: WISP_LIFE,
-    });
+    const up = new Set(this.hints.map((h) => h.text));
+    const pool = (fresh.length ? fresh : open).filter((t) => !up.has(t.keywords[0]));
+    if (!pool.length || this.hints.length >= HINTS) return;
+    const text = pool[this.hintIndex++ % pool.length].keywords[0];
+    const { w, h } = bubbleSize(text.length, 1);
+    const at = this._mouth(focus.ent);
+    const taken = [...(this.game.keepClear ?? []), ...this.hints.map((o) => this._hintBox(o, at))];
+    for (const [ent, b] of this.bubbles) taken.push(this._bubbleBox(ent, b));
+    for (const [dx, up] of HINT_SLOTS) {
+      const hint = { ent: focus.ent, text, w, dc: dx < 0 ? dx - w : dx === 0 ? -w / 2 : dx, dr: -up, phase: Math.random() * 6.28, age: 0, life: HINT_LIFE };
+      const box = this._hintBox(hint, at);
+      if (box.c0 < 0 || box.c1 >= COLS || box.r0 < 0 || box.r0 + h > VIEW_ROWS) continue;
+      if (taken.some((t) => box.c0 <= t.c1 && box.c1 >= t.c0 && box.r0 <= t.r1 && box.r1 >= t.r0)) continue;
+      this.hints.push(hint);
+      return;
+    }
+  }
+
+  /** The cells a hint keeps to itself: its bubble, and the row either side that it bobs into. */
+  _hintBox(h, at) {
+    const c = Math.round(at.c + h.dc), r = Math.round(at.r + h.dr);
+    return { c0: c, r0: r - 1, c1: c + h.w - 1, r1: r + 3 };
+  }
+
+  _bubbleBox(ent, b) {
+    const at = this._mouth(ent);
+    const { w, h } = bubbleSize(b.w, b.full);
+    const c = Math.round(at.c + b.dc), r = Math.round(at.r + b.dr);
+    return { c0: c, r0: r, c1: c + w - 1, r1: r + h - 1 };
   }
 
   // ---- per frame -------------------------------------------------------------------
@@ -274,19 +314,23 @@ export class Dialogue {
     if (this.draft && (this.draft.idle += dt) >= SEND_AFTER) this.send();
 
     let talking = !!this.draft;
-    for (const line of this.lines) {
-      if (line.state === 'typing') {
+    for (const line of this.lines) line.t += dt;
+    this.lines = this.lines.filter((l) => l.t < YOUR_HOLD + FADE);
+
+    for (const [ent, b] of this.bubbles) {
+      if (ent.removed) { this.bubbles.delete(ent); continue; }
+      if (b.state === 'typing') {
         talking = true;
-        if ((line.delay -= dt) > 0) continue;
-        line.shown += TYPE_SPEED * dt;
-        if (line.shown >= line.text.length) { line.shown = line.text.length; line.state = 'hold'; line.t = 0; }
-      } else if (line.state === 'hold') {
-        if ((line.t += dt) >= line.hold) { line.state = 'fade'; line.t = 0; }
-      } else {
-        line.t += dt;
-      }
+        if ((b.wait -= dt) > 0) continue;
+        b.shown += TYPE_SPEED * dt;
+        const length = b.paras[b.n].reduce((n, row) => n + row.length, 0);
+        if (b.shown < length) continue;
+        b.n++;
+        b.shown = 0;
+        b.wait = BEAT;
+        if (b.n === b.paras.length) b.state = 'hold';
+      } else if ((b.t += dt) >= b.hold) this.bubbles.delete(ent);
     }
-    this.lines = this.lines.filter((l) => !(l.state === 'fade' && l.t >= FADE));
 
     for (const s of this.sparks) {
       s.age += dt;
@@ -296,19 +340,16 @@ export class Dialogue {
     }
     this.sparks = this.sparks.filter((s) => s.age < s.life);
 
-    for (const w of this.wisps) {
-      w.age += dt;
-      w.y += w.vy * dt;
-      w.vy *= 1 - 0.12 * dt; // slowing as it rises
-    }
-    this.wisps = this.wisps.filter((w) => w.age < w.life && w.y > -1);
+    for (const h of this.hints) h.age += dt;
+    this.hints = this.hints.filter((h) => h.age < h.life && !h.ent.removed);
 
     // hints after a silence
     const focus = talking ? null : this._focus();
     this.silence = focus ? this.silence + dt : 0;
-    if (focus && this.silence > WISP_AFTER && (this.wispTimer -= dt) <= 0) {
-      this.wispTimer = WISP_EVERY;
-      this._wisp(focus);
+    if (!focus) for (const h of this.hints) h.life = Math.min(h.life, h.age + 0.3);
+    if (focus && this.silence > HINT_AFTER && (this.hintTimer -= dt) <= 0) {
+      this.hintTimer = HINT_EVERY;
+      this._hint(focus);
     }
   }
 
@@ -326,15 +367,17 @@ export class Dialogue {
       fg[r * cols + c] = color;
     };
 
-    for (const w of this.wisps) {
-      const f = 1 - w.age / w.life;
-      const color = w.age < 0.25 || f < 0.3 ? COLOR.FAINT : f < 0.6 ? COLOR.DIM : COLOR.SOFT;
-      const drift = Math.sin(w.phase + w.age * 1.1) * 1.6; // the whole word sways...
-      for (let i = 0; i < w.text.length; i++) {
-        // ...and bends in one slow arc along its length, so it stays readable
-        const curl = Math.sin(w.phase + w.age * 1.2 + i * 0.3) * Math.min(0.62, 0.15 + w.age * 0.12);
-        put(Math.round(w.x + drift + i), Math.round(w.y + curl), w.text.charCodeAt(i), color);
+    for (const h of this.hints) {
+      const at = this._mouth(h.ent);
+      const c = Math.round(at.c + h.dc), r = Math.round(at.r + h.dr + 0.62 * Math.sin(h.phase + h.age * 1.3));
+      // it swells up out of a couple of puffs, and goes out the same way
+      const left = h.life - h.age;
+      if (h.age < 0.3 || left < 0.25) {
+        const big = h.age < 0.3 ? h.age > 0.15 : left > 0.12;
+        put(Math.round(at.c + (c + h.w / 2 - at.c) * (big ? 0.7 : 0.4)), Math.round(at.r + (r + 1 - at.r) * (big ? 0.7 : 0.4)), big ? 79 : 111, COLOR.DIM);
+        continue;
       }
+      drawBubble(screen, { c, r, rows: [h.text], w: h.text.length, kind: 'thought', at, line: COLOR.DIM, color: COLOR.VOICE });
     }
 
     for (const s of this.sparks) {
@@ -343,12 +386,31 @@ export class Dialogue {
       put(Math.floor(s.x), Math.round(s.y), code, f < 0.4 ? COLOR.SOFT : f < 0.75 ? COLOR.DIM : COLOR.FAINT);
     }
 
+    for (const [ent, b] of this.bubbles) {
+      const typing = b.state === 'typing';
+      const started = Math.min(b.paras.length, b.n + (typing && b.wait <= 0 ? 1 : 0));
+      if (!started) continue;
+      // as much as has been said so far, remarks set apart by a blank row
+      let rows = [];
+      for (let i = 0; i < started; i++) {
+        if (i) rows.push('');
+        let n = i < b.n ? Infinity : Math.floor(b.shown);
+        for (const row of b.paras[i]) { rows.push(row.slice(0, Math.max(0, n))); n -= row.length; }
+      }
+      rows = rows.slice(-REPLY_ROWS);
+      const at = this._mouth(ent);
+      const { w, h } = bubbleSize(b.w, b.full);
+      const c = Math.max(0, Math.min(COLS - w, Math.round(at.c + b.dc)));
+      let r = Math.max(0, Math.min(VIEW_ROWS - h, Math.round(at.r + b.dr)));
+      if (b.side === 'above') r += b.full - rows.length; // it grows away from them, so its tail stays put
+      const going = b.state === 'hold' && b.hold - b.t < 0.5;
+      drawBubble(screen, { c, r, rows, w: b.w, at, side: b.side, color: going ? COLOR.DIM : COLOR.VOICE, line: going ? COLOR.FAINT : COLOR.SOFT });
+    }
+
     for (const line of this.lines) {
-      if (line.state === 'typing' && line.delay > 0) continue;
-      let color = line.who === 'you' ? COLOR.INK : COLOR.VOICE;
-      if (line.state === 'fade') color = line.t < FADE / 3 ? COLOR.SOFT : line.t < (2 * FADE) / 3 ? COLOR.DIM : COLOR.FAINT;
-      const n = Math.floor(line.shown);
-      for (let i = 0; i < n; i++) put(line.c + i, line.r, line.text.charCodeAt(i), color);
+      const t = line.t - YOUR_HOLD;
+      const color = t < 0 ? COLOR.INK : t < FADE / 3 ? COLOR.SOFT : t < (2 * FADE) / 3 ? COLOR.DIM : COLOR.FAINT;
+      for (let i = 0; i < line.text.length; i++) put(line.c + i, line.r, line.text.charCodeAt(i), color);
     }
     if (this.draft) {
       this.draft.rows.forEach((row, k) => {
@@ -356,16 +418,4 @@ export class Dialogue {
       });
     }
   }
-}
-
-/** Break a line of speech into rows no wider than `width`. */
-function wrap(text, width) {
-  const rows = [];
-  let row = '';
-  for (const word of text.split(/\s+/)) {
-    if (row && row.length + 1 + word.length > width) { rows.push(row); row = word; }
-    else row = row ? `${row} ${word}` : word;
-  }
-  if (row) rows.push(row);
-  return rows;
 }

@@ -14,6 +14,7 @@ const CROUCH = 0.4; // how far the eye drops when sneaking
 const NOISE = { sneak: 1, walk: 4.5, run: 10 };
 const JUMP = 6.5;
 const GRAVITY = 20;
+const STILL = { x: 0, y: 0, z: 0 }, DOWN = { x: 0, y: -1, z: 0 };
 
 export class Player {
   constructor(world, camera, start = { x: 0, y: 0, z: 0 }, yaw = 0) {
@@ -39,6 +40,7 @@ export class Player {
     this.grounded = false;
     this.sneaking = false; // slow and quiet, and harder to see
     this.noise = 0; // how far the noise being made right now carries
+    this.push = { x: 0, z: 0 }; // being knocked along by something: metres a second, soon over
     this.crouch = 0; // 0 = standing, 1 = fully crouched (eases towards `sneaking`)
     camera.rotation.order = 'YXZ';
     this.updateCamera();
@@ -64,21 +66,46 @@ export class Player {
     const speed = SPEED * (this.sneaking ? SNEAK : input.sprint ? RUN : 1);
     this.noise = len < 0.1 || !this.grounded ? 0 : this.sneaking ? NOISE.sneak : input.sprint ? NOISE.run : NOISE.walk;
     this.crouch += ((this.sneaking ? 1 : 0) - this.crouch) * Math.min(1, dt * 10);
-    const want = { x: mx * speed * dt, y: this.vy * dt, z: mz * speed * dt };
-    this.cc.computeColliderMovement(this.collider, want, undefined, QUERY_SOLID);
+    const { v, raft, rise } = this._underfoot(); // a raft, a lift: what it does, you do
+    const { push } = this, slow = Math.max(0, 1 - 5 * dt);
+    push.x *= slow; push.z *= slow;
+    const want = { x: (mx * speed + v.x + push.x) * dt, y: raft ? rise + v.y * dt : (this.vy + v.y) * dt, z: (mz * speed + v.z + push.z) * dt };
+    this.cc.computeColliderMovement(this.collider, want, undefined, QUERY_SOLID, raft ? (c) => this.world.entOf(c) !== raft : undefined);
     const got = this.cc.computedMovement();
-    this.grounded = this.cc.computedGrounded();
+    this.grounded = !!raft || this.cc.computedGrounded();
     if (this.vy > 0 && got.y < want.y * 0.5) this.vy = 0; // bumped our head
     const p = this.body.translation();
     this.body.setNextKinematicTranslation({ x: p.x + got.x, y: p.y + got.y, z: p.z + got.z });
   }
+
+  /**
+   * What the player is standing on, and how fast it is moving: { v, raft, rise }.
+   * Something afloat (see level/works.js) carries them outright. The physics
+   * would have it the other way about: nothing can move the player, so a raft
+   * would be pinned under them. So for as long as they are aboard it isn't told
+   * they are there, and their feet are simply kept on it: `rise` is how far up
+   * they have to go for that.
+   */
+  _underfoot() {
+    const { world } = this, feet = HALF_HEIGHT + RADIUS;
+    const hit = (this.grounded || this.raft) && this.vy <= 0 && world.physics.castRay(new world.R.Ray(this.body.translation(), DOWN), feet + 0.35, true, undefined, QUERY_SOLID);
+    const ent = hit ? world.entOf(hit.collider) : null;
+    const raft = ent?.afloat ? ent : null;
+    if (!raft !== !this.raft) this.collider.setSolverGroups(raft ? groups(GROUP.PLAYER, 0) : 0xffffffff);
+    this.raft = raft;
+    const v = !ent || ent.creature ? STILL : ent.vel ?? (ent.type === 'dynamic' ? ent.body.linvel() : STILL); // (vel: set by machinery)
+    return { v, raft, rise: raft ? feet + 0.03 - hit.timeOfImpact : 0 };
+  }
+
+  /** Knocked off their feet, that way. */
+  knock(x, z) { this.push.x = x; this.push.z = z; }
 
   /** Put the player's feet at a point (respawning). */
   moveTo(p) {
     const at = { x: p.x, y: p.y + HALF_HEIGHT + RADIUS + 0.05, z: p.z };
     this.body.setTranslation(at, true);
     this.body.setNextKinematicTranslation(at);
-    this.vy = 0;
+    this.vy = this.push.x = this.push.z = 0;
   }
 
   get position() {

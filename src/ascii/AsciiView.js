@@ -17,10 +17,13 @@ import * as THREE from 'three';
 import { FLAG } from '../world/World.js';
 import { fbm, smoothstep } from '../world/shapes.js';
 import { COLOR } from '../config.js';
+import { Ink } from './ink.js';
 
 const NORMAL_EDGE = 0.36; // squared xy-normal difference that counts as a crease (~35 deg)
+const ROUGH_EDGE = 0.8, ROUGH_RANGE = 10; // the same for living rock, and how far off (m) its creases are drawn at all
 const MIN_EDGE_POINTS = 3;
 const GLYPH_MIN = 3; // sub-pixels of a glyph entity needed to show its glyph
+const THREAD_MIN = 3; // ...and of a thread for it to be drawn
 const PRESENT_MIN = 2; // sub-pixels needed for an entity to count as "in" a cell
 const GROUND_SLACK = 1.25; // see _owns()
 const DOT_SPACING = 2; // metres between ground dots
@@ -43,6 +46,7 @@ const HATCH_CHARS = [124, 58, 39, 124]; // | : '
 export const GROUND_MODES = ['dots', 'grass', 'contours', 'full'];
 const GRASS_SPACING = 1; // metres between possible tufts up close
 const GRASS_CHARS = [44, 39, 34, 96]; // , ' " `
+const SAND_CHARS = [46, 39, 46, 44]; // . ' . ,
 const CONTOUR_BASE = 0.25; // finest spacing between contour lines, metres; coarser ones double it
 const CONTOUR_GAP = 3; // aim for about this many cells between neighbouring lines
 const TEX_SPACING = 0.5;
@@ -60,7 +64,7 @@ const SHADOW_BIAS = 0.5;
 // Rendering the map is the expensive part, and it stays valid while the viewer
 // is anywhere near its centre, so it is only redone now and then.
 const SHADOW_MAX_AGE = 240; // frames
-const SHADOW_MAX_DRIFT = 60; // metres the viewer may walk from the map's centre
+const SHADOW_MAX_DRIFT = 0.23; // how far the viewer may walk from the map's centre, as a share of its span
 
 function hash4(a, b, c, d) {
   let h = Math.imul(a, 374761393) ^ Math.imul(b, 668265263) ^ Math.imul(c, 2147483647) ^ Math.imul(d + 1, 1274126177);
@@ -123,10 +127,13 @@ export class AsciiView {
     this.underDepth = new Float32Array(cols * rows);
     this.ground = 'contours'; // one of GROUND_MODES
     this.shadows = false;
+    this.hatched = false; // draw shadows as hatching, and leave the paper alone
+    this.inked = false; // draw outlines with whatever character looks most like them, rather than by the rules in lineChar()
+    this.shadowSpan = SHADOW_SPAN;
     this.sun = new THREE.Vector3(0.35, 0.8, 0.5).normalize(); // direction towards the sun: high in the south-east
     this._shadowAt = new THREE.Vector3();
-    this.lightCam = new THREE.OrthographicCamera(-SHADOW_SPAN, SHADOW_SPAN, SHADOW_SPAN, -SHADOW_SPAN, 10, 1600);
-    this.lightCam.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(this.sun, new THREE.Vector3(), new THREE.Vector3(0, 1, 0)));
+    this.lightCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 10, 1600);
+    this.aimSun(this.sun, SHADOW_SPAN);
     this.shadowTarget = null; // made the first time shadows are switched on
     this.shadowBuf = null;
     this._lightView = new THREE.Matrix4();
@@ -152,6 +159,7 @@ export class AsciiView {
     this._eDep = new Float32Array(4 * ssx * ssy + 4);
     this._nE = 0;
     this._ext = null;
+    this.ink = new Ink(ssx, ssy);
 
     this.ty = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
     this.tx = this.ty * camera.aspect;
@@ -163,11 +171,12 @@ export class AsciiView {
     this.camera.updateMatrixWorld();
     const m = this.camera.matrixWorld.elements;
     this._upx = m[1]; this._upy = m[5]; this._upz = m[9]; // world "up" in view space
-    if (this.shadows && (this._shadowAge++ % SHADOW_MAX_AGE === 0 || this._shadowAt.distanceTo(this.camera.position) > SHADOW_MAX_DRIFT)) {
+    if (this.shadows && (this._shadowAge++ % SHADOW_MAX_AGE === 0 || this._shadowAt.distanceTo(this.camera.position) > SHADOW_MAX_DRIFT * this.shadowSpan)) {
       this._shadowAge = 1;
       this._updateShadows();
     }
     this._chooseIcons();
+    this.world.sea?.prepare(gl, this.camera, this);
     gl.setRenderTarget(this.target);
     gl.clear();
     gl.render(this.world.scene, this.camera);
@@ -177,6 +186,17 @@ export class AsciiView {
     this._findSteep();
     this._analyze();
     this._drawIcons();
+  }
+
+  /** Where the sun is, and how far from the viewer (metres) shadows are to be worked out: the nearer, the finer. */
+  aimSun(dir, span) {
+    this.sun.copy(dir).normalize();
+    this.shadowSpan = span;
+    const cam = this.lightCam;
+    cam.left = cam.bottom = -span; cam.right = cam.top = span;
+    cam.updateProjectionMatrix();
+    cam.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(this.sun, new THREE.Vector3(), new THREE.Vector3(0, 1, 0)));
+    this._shadowAge = 0;
   }
 
   /** Ask for the shadow map to be redone on the next frame (the world has changed). */
@@ -198,7 +218,7 @@ export class AsciiView {
     // that shadow edges don't crawl as you walk.
     const cam = this.lightCam;
     this._shadowAt.copy(this.camera.position);
-    const texel = (2 * SHADOW_SPAN) / N;
+    const texel = (2 * this.shadowSpan) / N;
     const inv = this._q ??= new THREE.Quaternion();
     inv.copy(cam.quaternion).invert();
     const p = this._v.copy(this.camera.position).applyQuaternion(inv);
@@ -227,24 +247,26 @@ export class AsciiView {
     if (!d || !this.shadowBuf) return false;
     const p = this._cellWorld(cx, cy, d);
     let px = p.x, py = p.y, pz = p.z;
-    if (!(this.world.flags[buf[o]] & FLAG.FLAT)) {
+    const f = this.world.flags[buf[o]];
+    if (!(f & FLAG.FLAT) || f & FLAG.TONE) {
       // surfaces facing away from the sun are in shade whatever is in the way
       const nx = buf[o + 1], ny = buf[o + 2], nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
       const m = this.camera.matrixWorld.elements;
       const wx = m[0] * nx + m[4] * ny + m[8] * nz, wy = m[1] * nx + m[5] * ny + m[9] * nz, wz = m[2] * nx + m[6] * ny + m[10] * nz;
       if (wx * this.sun.x + wy * this.sun.y + wz * this.sun.z < 0.03) return true;
       // step off the surface so it doesn't shadow itself
-      px += wx * 0.9; py += wy * 0.9; pz += wz * 0.9;
+      const off = this.shadowSpan < 100 ? 0.12 : 0.9;
+      px += wx * off; py += wy * off; pz += wz * off;
     }
     const L = this._lightView.elements;
     const lx = L[0] * px + L[4] * py + L[8] * pz + L[12];
     const ly = L[1] * px + L[5] * py + L[9] * pz + L[13];
     const lz = L[2] * px + L[6] * py + L[10] * pz + L[14];
     const N = SHADOW_SIZE;
-    const u = Math.floor((lx / SHADOW_SPAN * 0.5 + 0.5) * N), v = Math.floor((ly / SHADOW_SPAN * 0.5 + 0.5) * N);
+    const u = Math.floor((lx / this.shadowSpan * 0.5 + 0.5) * N), v = Math.floor((ly / this.shadowSpan * 0.5 + 0.5) * N);
     if (u < 0 || v < 0 || u >= N || v >= N) return false;
     const nearest = this.shadowBuf[(v * N + u) * 4 + 3];
-    return nearest > 0 && -lz > nearest + SHADOW_BIAS;
+    return nearest > 0 && -lz > nearest + (this.shadowSpan < 100 ? 0.15 : SHADOW_BIAS);
   }
 
   /**
@@ -395,7 +417,11 @@ export class AsciiView {
     const buf = this.buf;
     const flags = this.world.flags;
     const a = buf[o], b = buf[o2];
-    if (a !== b) return !((flags[a] | flags[b]) & FLAG.EDGELESS);
+    if (a !== b) {
+      const both = flags[a] & flags[b];
+      if (this.hatched && both & FLAG.DOTS) return this._break(o, o2); // two bits of ground that run into each other
+      return !((flags[a] | flags[b]) & FLAG.EDGELESS) && !(both & FLAG.INK); // (sea and sky draw their own horizon)
+    }
     if (a === 0) return false;
     const f = flags[a];
     if (f & FLAG.FLAT) return false;
@@ -404,7 +430,8 @@ export class AsciiView {
       if (this._steep(o) !== this._steep(o2)) return true;
     } else {
       const dx = buf[o + 1] - buf[o2 + 1], dy = buf[o + 2] - buf[o2 + 2];
-      if (dx * dx + dy * dy > NORMAL_EDGE) return true;
+      // (rough rock is all creases: only its sharpest are worth ink, and only near to)
+      if (dx * dx + dy * dy > (f & FLAG.STRATA ? (buf[o + 3] < ROUGH_RANGE ? ROUGH_EDGE : 4) : NORMAL_EDGE)) return true;
     }
     if (f & FLAG.NO_DEPTH) return false;
     return this._break(o, o2);
@@ -483,6 +510,7 @@ export class AsciiView {
     let vx = 0, vxx = 0, vy = 0, hy = 0, hyy = 0; // separate sums for the vertical and the horizontal bits
     let farthest = 0;
     if (all) this._nE = 0;
+    const bits = this.inked ? this.ink.patch.fill(0) : null; // the same outline as marks of ink, on the side that owns it
     for (let j = 0; j < ssy; j++) {
       const py = cy * ssy + j;
       const rowO = (H - 1 - py) * W; // buffer rows run bottom-up
@@ -507,12 +535,14 @@ export class AsciiView {
           if ((i < ssx - 1 || mine) && (all || buf[w] === only)) {
             const x = i + 1, y = j + 0.5;
             n++; nV++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; vx += x; vxx += x * x; vy += y;
+            if (bits) bits[j * ssx + i + (mine ? 0 : 1)] = 1;
             if (all) this._tally(w);
           }
         }
         if (i === 0 && px > 0 && this._edge(o - 4, o) && !this._owns(o - 4, o) && (all || buf[o] === only)) {
           const y = j + 0.5;
           n++; nV++; sy += y; syy += y * y; vy += y;
+          if (bits) bits[j * ssx + i] = 1;
           if (all) this._tally(o);
         }
         if (py + 1 < H && this._edge(o, o - W4)) {
@@ -521,12 +551,14 @@ export class AsciiView {
           if ((j < ssy - 1 || mine) && (all || buf[w] === only)) {
             const x = i + 0.5, y = j + 1;
             n++; nH++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; hy += y; hyy += y * y;
+            if (bits) bits[(j + (mine ? 0 : 1)) * ssx + i] = 1;
             if (all) this._tally(w);
           }
         }
         if (j === 0 && py > 0 && this._edge(o + W4, o) && !this._owns(o + W4, o, GROUND_SLACK) && (all || buf[o] === only)) {
           const x = i + 0.5;
           n++; nH++; sx += x; sxx += x * x;
+          if (bits) bits[j * ssx + i] = 1;
           if (all) this._tally(o);
         }
       }
@@ -536,6 +568,16 @@ export class AsciiView {
     s.n = n; s.nV = nV; s.nH = nH; s.sx = sx; s.sy = sy; s.sxx = sxx; s.syy = syy; s.sxy = sxy;
     s.vx = vx; s.vxx = vxx; s.vy = vy; s.hy = hy; s.hyy = hyy;
     return s;
+  }
+
+  /**
+   * The character for an outline that has just been scanned. The rules are
+   * surest about straight lines; where they can only say that several meet
+   * (+ [ ] =), `inked` uses whichever stroke looks most like what is there.
+   */
+  _line(s) {
+    const ch = lineChar(s, this.ssx, this.ssy);
+    return this.inked && (ch === CH.PLUS || ch === CH.LBRACKET || ch === CH.RBRACKET || ch === CH.EQUALS) ? this.ink.match(s.n, 1, true) : ch;
   }
 
   _analyze() {
@@ -554,7 +596,8 @@ export class AsciiView {
         this.cellFar[cell] = this._farthest;
         // the sub-pixel in the middle of the cell stands for it where one sample will do
         const mid = ((H - 1 - (cy * ssy + (ssy >> 1))) * W + cx * ssx + (ssx >> 1)) * 4;
-        shade[cy * stride + cx] = this.shadows && this._shadowed(cx, cy, mid) ? 1 : 0;
+        const shadow = this.shadows && !(flags[buf[mid]] & FLAG.INDOORS) && this._shadowed(cx, cy, mid);
+        shade[cy * stride + cx] = shadow && !this.hatched ? 1 : 0;
 
         let best = 0;
         for (let k = 1; k < nIds; k++) if (cnt[k] > cnt[best]) best = k;
@@ -577,9 +620,19 @@ export class AsciiView {
           if (total >= GLYPH_MIN && total > gBest) { gBest = total; ch = g; col = color[ids[k]]; who = ids[k]; far = dep[k]; }
         }
 
+        // threads (a cobweb) are drawn over whatever is further off than they are
+        let web = -1;
+        for (let k = 0; k < nIds; k++) if (flags[ids[k]] & FLAG.THREAD && cnt[k] >= THREAD_MIN && (web < 0 || dep[k] < dep[web])) web = k;
+        if (!ch && web >= 0 && !(s.n >= MIN_EDGE_POINTS && this._eDep[0] < dep[web])) {
+          who = ids[web];
+          far = dep[web];
+          ch = this._thread(cx, cy, who);
+          col = color[who];
+        }
+
         if (!ch) {
           if (s.n >= MIN_EDGE_POINTS) {
-            ch = lineChar(s, ssx, ssy);
+            ch = this._line(s);
             // who owns most of the outline here, and who comes second?
             const eIds = this._eIds, eCnt = this._eCnt, eDep = this._eDep;
             let a = 0, b = -1;
@@ -592,15 +645,20 @@ export class AsciiView {
             if (b >= 0 && eCnt[b] >= 2) {
               under = eIds[b];
               underFar = eDep[b];
-              underCh = lineChar(this._scan(cx, cy, under), ssx, ssy);
-              solo = lineChar(this._scan(cx, cy, who), ssx, ssy);
+              underCh = this._line(this._scan(cx, cy, under));
+              solo = this._line(this._scan(cx, cy, who));
             }
           } else {
             ch = fill[own] || CH.SPACE;
             col = color[own];
             who = own;
             far = dep[best];
-            if (ch === CH.SPACE && flags[own] & (FLAG.DOTS | FLAG.TERRAIN) && buf[mid] === own) {
+            if (flags[own] & FLAG.INK) { ch = this._marks(cx, cy, own === this.world.sea?.sky.id); col = this._markColor; }
+            else if (flags[own] & FLAG.TONE && ch === CH.SPACE) { ch = this._tone(cx, cy, mid, shadow, own); col = COLOR.SOFT; }
+            if (ch === CH.SPACE && flags[own] & FLAG.STRATA && buf[mid] === own) {
+              const mark = this._contour(cx, cy, own, dep[best]);
+              if (mark) { ch = mark; col = COLOR.FAINT; }
+            } else if (ch === CH.SPACE && flags[own] & (FLAG.DOTS | FLAG.TERRAIN) && buf[mid] === own) {
               // ground texture: marks tied to places in the world, so the ground reads as ground when you move
               const d = buf[mid + 3];
               const steep = !!(flags[own] & FLAG.TERRAIN) && this._steep(mid);
@@ -608,11 +666,13 @@ export class AsciiView {
               col = COLOR.DIM;
               // a built floor is flat: contour lines would say nothing, so it keeps its dots
               const mode = this.ground === 'contours' && !(flags[own] & FLAG.TERRAIN) ? 'dots' : this.ground;
-              if (mode === 'contours') { mark = this._contour(cx, cy, own, d); col = COLOR.FAINT; }
+              if (mode === 'contours' && steep && this.inked) { mark = this._hatch(cx, cy, d); col = COLOR.SOFT; }
+              else if (mode === 'contours') { mark = this._contour(cx, cy, own, d) || this._sand(cx, cy, d, own); col = COLOR.FAINT; }
               else if (mode === 'full') mark = this._texture(cx, cy, d, own, steep);
               else if (steep) { mark = this._hatch(cx, cy, d); col = COLOR.SOFT; }
               else if (mode === 'grass') mark = this._grass(cx, cy, d, own);
               else if (flags[own] & FLAG.DOTS && this._dot(cx, cy, d)) mark = CH.DOT;
+              if (shadow && this.hatched) { mark = 58; col = COLOR.DIM; }
               if (mark && mark !== CH.SPACE) ch = mark;
             }
           }
@@ -627,6 +687,88 @@ export class AsciiView {
         underDepth[cell] = underFar || Infinity;
       }
     }
+  }
+
+  /** The character most like the marks of ink in a cell of the sea or the sky; their colour goes in _markColor. */
+  _marks(cx, cy, ruled) {
+    const { ssx, ssy, W, H, buf, ink } = this;
+    const { flags } = this.world;
+    const count = (this._inks ??= new Uint8Array(32)).fill(0);
+    const seen = (this._seen ??= new Uint8Array(ssx * ssy));
+    let first = 0;
+    for (let j = 0, k = 0; j < ssy; j++) {
+      const rowO = (H - 1 - (cy * ssy + j)) * W;
+      for (let i = 0; i < ssx; i++, k++) {
+        const o = (rowO + cx * ssx + i) * 4;
+        const m = flags[buf[o]] & FLAG.INK ? buf[o + 1] : 0;
+        seen[k] = m;
+        if (m) { count[m]++; if (!first || count[m] > count[first]) first = m; }
+      }
+    }
+    const sun = COLOR.SUN + 1;
+    if (count[sun] >= 2) first = sun; // gold shows up best
+    this._markColor = first ? first - 1 : 0;
+    if (!first) return CH.SPACE;
+    if (count[first] > seen.length * 0.85) return 35; // solid: #
+    if (!ruled) return this._stroke(seen, first, count[first]);
+    for (let k = 0; k < seen.length; k++) ink.patch[k] = seen[k] === first ? 1 : 0;
+    return ink.match(count[first], 2, ruled);
+  }
+
+  /**
+   * The character for a stroke on the sea. These nearly all run across, and
+   * have to join up with the ones either side, so it is mostly a question of
+   * how high in the cell this one lies and whether it is climbing.
+   */
+  _stroke(seen, m, n) {
+    if (n < 2) return CH.SPACE;
+    const { ssx, ssy } = this;
+    let x0 = ssx, x1 = -1, sy = 0, left = 0, nl = 0, right = 0, nr = 0, y0 = ssy, y1 = -1;
+    for (let k = 0; k < seen.length; k++) {
+      if (seen[k] !== m) continue;
+      const x = k % ssx, y = (k / ssx) | 0;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); sy += y;
+      if (x < ssx / 2) { left += y; nl++; } else { right += y; nr++; }
+    }
+    const y = sy / n;
+    if (x1 - x0 < 1) return y1 - y0 >= ssy * 0.6 ? CH.PIPE : y < ssy * 0.35 ? CH.TICK : CH.DOT;
+    if (y1 - y0 >= 3 && n >= (x1 - x0 + 1) * 1.6 && Math.abs(left / nl - right / nr) < 1.2) return CH.EQUALS; // one over another
+    const climb = nl && nr ? left / nl - right / nr : 0; // sub-pixels up, left to right
+    if (Math.abs(climb) > ssy * 0.45) return climb > 0 ? CH.SLASH : CH.BACK;
+    if (y > ssy * 0.62) return CH.UNDER;
+    return Math.abs(climb) > 1.2 ? 126 : CH.DASH; // ~
+  }
+
+  /** Hatching on the side of a thing the sun isn't on, in whatever character suits what it is made of (ent.hatch). */
+  _tone(cx, cy, o, shadow, own) {
+    const { buf } = this, sun = this.world.sea?.sun ?? this.sun;
+    const nx = buf[o + 1], ny = buf[o + 2], nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+    const m = this.camera.matrixWorld.elements;
+    const lit = (m[0] * nx + m[4] * ny + m[8] * nz) * sun.x + (m[1] * nx + m[5] * ny + m[9] * nz) * sun.y + (m[2] * nx + m[6] * ny + m[10] * nz) * sun.z;
+    if (lit > 0.1 && !shadow) return CH.SPACE;
+    return this.world.get(own)?.hatch ?? 58; // :
+  }
+
+  /** The stroke for the part of a thread that crosses a cell: the way its own sub-pixels run. */
+  _thread(cx, cy, id) {
+    const { ssx, ssy, W, H, buf } = this;
+    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    for (let j = 0; j < ssy; j++) {
+      const rowO = (H - 1 - (cy * ssy + j)) * W;
+      for (let i = 0; i < ssx; i++) {
+        if (buf[(rowO + cx * ssx + i) * 4] !== id) continue;
+        n++; sx += i; sy += j; sxx += i * i; syy += j * j; sxy += i * j;
+      }
+    }
+    const mx = sx / n, my = sy / n;
+    const a = sxx / n - mx * mx, b = sxy / n - mx * my, c = syy / n - my * my;
+    const half = (a + c) / 2, disc = Math.sqrt(((a - c) / 2) ** 2 + b * b);
+    if (half - disc > 0.75) return CH.PLUS; // two of them cross here
+    const deg = (0.5 * Math.atan2(2 * b, a - c) * 180) / Math.PI;
+    const ad = Math.abs(deg);
+    if (ad < 30) return my > ssy * 0.62 ? CH.UNDER : my < ssy * 0.2 ? CH.TICK : CH.DASH;
+    if (ad > 72) return CH.PIPE;
+    return deg > 0 ? CH.BACK : CH.SLASH;
   }
 
   /** World position of the surface at the centre of a cell, into this._v. */
@@ -675,7 +817,7 @@ export class AsciiView {
     return HATCH_CHARS[h & 3];
   }
 
-  /** What the ground is made of at a point: 0 = grass, 1 = bare earth. */
+  /** What the ground is made of at a point: 0 = grass, 1 = bare earth, 2 = sand. */
   _surface(own, x, z) {
     if (own !== this._surfId) {
       this._surfId = own;
@@ -707,6 +849,17 @@ export class AsciiView {
     if (this._surface(own, gx * s, gz * s) === 1) return 0;
     if (!this._inCell(gx * s, py, gz * s, cx, cy)) return 0;
     return GRASS_CHARS[h & 3];
+  }
+
+  /** Sand: a sprinkling of grains. */
+  _sand(cx, cy, d, own) {
+    if (d <= 0) return 0;
+    const p = this._cellWorld(cx, cy, d), py = p.y;
+    if (this._surface(own, p.x, p.z) !== 2) return 0;
+    const octave = this._octave(d, 13), s = 0.55 * 2 ** octave;
+    const gx = Math.round(p.x / s), gz = Math.round(p.z / s), h = hash4(gx, gz, octave, 3);
+    if ((h >>> 8) / 16777216 > 0.1 + 0.75 * smoothstep(0.4, 0.75, fbm(gx * s * 0.12, gz * s * 0.3 + 5, 2))) return 0;
+    return this._inCell(gx * s, py, gz * s, cx, cy) ? SAND_CHARS[h & 3] : 0;
   }
 
   /**

@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { boxPoints, ellipsoidPoints, rotatePoints, offsetPoints as at } from '../world/shapes.js';
 import { QUERY_SOLID } from '../world/World.js';
 import { addLegs } from './legs.js';
+import { cling, crawl, fall, letGo } from './climb.js';
 
 const TURN = 7; // radians per second
 const SEE_EVERY = 0.15;
@@ -250,7 +251,11 @@ const yawQuat = (yaw) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-/** Put a creature in the world, feet at (x, y, z), facing `yaw` (0 = towards +z). */
+/**
+ * Put a creature in the world, feet at (x, y, z), facing `yaw` (0 = towards +z).
+ * opts: { asleep, route: [{ x, y, z }, ...] (points it walks round, over and over), climb: a direction - it starts out on the first rock that way
+ * from (x, y, z), and goes about on the walls until something rouses it }
+ */
 export function spawn(world, def, x, z, yaw = 0, y = 0, opts = {}) {
   const ent = world.addConvex({
     name: def.kind,
@@ -284,6 +289,8 @@ export function spawn(world, def, x, z, yaw = 0, y = 0, opts = {}) {
   };
   if (def.joints) addLegs(ent, world, def.joints, def.scale ?? 1);
   world.game.combat.creatures.push(ent);
+  if (opts.route?.length > 1) ent.creature.route = opts.route;
+  if (opts.climb) ent.creature.mount = { from: { x, y, z }, dir: opts.climb }; // (rays see nothing until the world has taken its first step)
   return ent;
 }
 
@@ -341,13 +348,14 @@ function perceive(ent, c, world, t, dx, dz, dist, dy) {
   const game = world.game;
   const player = game.player;
   const def = c.def;
-  const range = def.sight * (c.awake ? 1.6 : player.sneaking ? 0.7 : 1);
+  const range = def.sight * (c.awake ? 1.6 : player.sneaking ? 0.7 : 1) * (c.climb ? 0.6 : 1); // (one on a wall is minding its feet)
   // until it knows about you it only sees what is in front of it
   const inView = c.awake || (!c.asleep && (dist < SENSE || Math.abs(wrap(Math.atan2(dx, dz) - c.yaw)) < def.fov / 2));
   c.sees = false;
   if (inView && dist < range && Math.abs(dy) < 5) {
     const e = player.eye;
-    _from.x = t.x; _from.y = t.y + def.eye; _from.z = t.z;
+    const n = c.climb?.n; // its eyes are on the side away from what it is standing on
+    _from.x = t.x + (n ? n.x * def.eye : 0); _from.y = t.y + def.eye * (n ? n.y : 1); _from.z = t.z + (n ? n.z * def.eye : 0);
     const d = { x: e.x - _from.x, y: e.y - _from.y, z: e.z - _from.z };
     const len = Math.hypot(d.x, d.y, d.z) || 1;
     d.x /= len; d.y /= len; d.z /= len;
@@ -403,6 +411,22 @@ function think(ent, dt, world) {
   }
   c.alertT -= dt;
 
+  if (c.mount && (cling(ent, world, c.mount.from, c.mount.dir) || (c.mount.tries = (c.mount.tries ?? 0) + 1) > 5)) c.mount = null;
+  if (c.climb) {
+    if (c.awake || ent.burn > 0 || (ent.legs && Object.keys(c.limbs).filter((l) => l.startsWith('leg') && c.limbs[l].lost).length > 2)) letGo(ent, world);
+    else {
+      crawl(ent, dt, world);
+      c.yaw = Math.atan2(c.climb.fwd.x, c.climb.fwd.z);
+      return;
+    }
+  }
+
+  if (c.leap) {
+    // in mid-air: nothing to be done about it until it lands
+    fall(ent, dt, world);
+    return;
+  }
+
   // each branch decides a velocity, a direction to face and how fast it may turn
   const out = { vx: 0, vz: 0, face: null, turn: TURN };
   if (ent.burn > 0) {
@@ -420,13 +444,31 @@ function think(ent, dt, world) {
   }
 
   const v = body.linvel();
-  body.setLinvel({ x: out.vx, y: v.y, z: out.vz }, true);
+  body.setLinvel({ x: out.vx, y: ent.legs ? v.y : unsnag(c, v, out, dt), z: out.vz }, true);
   if (out.face !== null) {
     const d = wrap(out.face - c.yaw);
     c.yaw += clamp(d, -out.turn * dt, out.turn * dt);
   }
   body.setRotation(yawQuat(c.yaw), true);
   body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+}
+
+/**
+ * Feet catch on the seam between two pieces of a floor, though it is dead
+ * flat. One that is trying to walk and getting nowhere gives a hop of a few
+ * centimetres (and if that doesn't do it, it is a wall: it stops trying for a
+ * bit). Returns how fast it should be going up.
+ */
+function unsnag(c, v, out, dt) {
+  const was = c.wanted ?? 0;
+  c.wanted = Math.hypot(out.vx, out.vz);
+  c.hopT = (c.hopT ?? 0) - dt;
+  if (was < 0.3 || Math.hypot(v.x, v.z) > was * 0.25) { c.snagT = 0; if (c.hopT <= 0) c.hops = 0; return v.y; }
+  c.snagT = (c.snagT ?? 0) + dt;
+  if (c.snagT < 0.12 || c.hopT > 0 || Math.abs(v.y) > 0.5) return v.y;
+  c.hops = (c.hops ?? 0) + 1;
+  c.hopT = c.hops > 3 ? 2 : 0.25;
+  return 1;
 }
 
 /** Walk towards a point; returns true once there. */
@@ -459,7 +501,16 @@ function idle(c, game, t, dt, out) {
     c.calmT -= dt; // stands a while longer, looking where it was looking
   } else {
     out.turn = 2.5;
-    if (walkTo(t, c.home, c.speed * 0.6, out, 0.5)) {
+    const there = walkTo(t, c.home, c.speed * (c.route ? 0.5 : 0.6), out, 0.5);
+    if (there || (c.route && (c.legT = (c.legT ?? 0) + dt) > 45)) { // (something is in the way: on to the next)
+      if (c.route && (c.waitT = (c.waitT ?? 1) - dt) <= 0) {
+        // on its rounds: the next point of them is its post now
+        c.waitT = 0.8 + Math.random();
+        c.legT = 0;
+        c.leg = ((c.leg ?? 0) + 1) % c.route.length;
+        c.home = { ...c.route[c.leg] };
+        c.homeYaw = Math.atan2(c.home.x - t.x, c.home.z - t.z);
+      }
       // at its post, glancing about (unless it is asleep)
       out.turn = 0.8;
       out.face = c.homeYaw + (c.asleep ? 0 : Math.sin(game.time * 0.7 + c.sway) * 0.45);

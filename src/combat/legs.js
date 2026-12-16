@@ -12,6 +12,7 @@
 // floor for as long as it has legs to stand on.
 import * as THREE from 'three';
 import { QUERY_SOLID } from '../world/World.js';
+import { feel } from './climb.js';
 
 // Distances below are for a creature of size 1 (about two metres across the legs); they scale with it.
 const STEP = 0.24; // a planted foot this far from where it should be takes a step (metres)
@@ -29,6 +30,7 @@ const _knee = new THREE.Vector3();
 const _seg = new THREE.Vector3();
 const _ray = { x: 0, y: 0, z: 0 };
 const DOWN = { x: 0, y: -1, z: 0 };
+const _up = new THREE.Vector3();
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 /**
@@ -51,6 +53,7 @@ export function addLegs(ent, world, joints, size = 1) {
       out: new THREE.Vector3(foot.x - hip.x, 0, foot.z - hip.z).normalize(),
       planted: new THREE.Vector3(), from: new THREE.Vector3(), t: -1, // t: -1 = planted, 0..1 = mid-step
       held: false, // posed by something other than walking (rearing, curled up dead)
+      hold: new THREE.Vector3(), // where a step on a wall is going to come down
       at: new THREE.Vector3(), // where the foot is now, in the body's space
     };
   });
@@ -62,22 +65,34 @@ export function addLegs(ent, world, joints, size = 1) {
     leg.planted.copy(leg.foot).applyQuaternion(_q).add(t);
     leg.at.copy(leg.foot);
   }
+  /** Put every foot down where it belongs as the body now stands (it has been moved). */
+  ent.legs.replant = () => { for (const leg of legs) { leg.t = -1; leg.planted.set(1e6, 0, 0); } };
   ent.animate = walk;
+}
+
+/** Where a foot goes on a wall: the rock nearest to its rest place, felt for from over the creature's back. */
+function hold(world, leg, t, v, lead, s) {
+  _home.copy(leg.foot).applyQuaternion(_q).add(t).addScaledVector(v, lead);
+  const hit = feel(world, _seg.copy(_home).addScaledVector(_up, 0.6 * s), _dir.copy(_up).negate(), 1.3 * s);
+  return hit ? _home.copy(hit.p) : _home;
 }
 
 function walk(ent, dt, world) {
   const rig = ent.legs;
   const c = ent.creature;
   const body = ent.body;
-  const t = body.translation(), r = body.rotation(), v = body.linvel();
+  const t = body.translation(), r = body.rotation();
+  const climb = c.climb; // on a wall: "down" is into it (see climb.js)
+  const v = climb ? climb.v : c.leap ? c.leap.v : body.linvel();
   _q.set(r.x, r.y, r.z, r.w);
   _qi.copy(_q).invert();
-  const speed = Math.hypot(v.x, v.z);
+  _up.copy(climb ? climb.n : UP);
+  const speed = climb ? v.length() : Math.hypot(v.x, v.z);
   const s = rig.size;
 
   // the floor under the body
   _ray.x = t.x; _ray.y = t.y + 0.7 * s; _ray.z = t.z;
-  const hit = world.physics.castRay(
+  const hit = climb ? null : world.physics.castRay(
     new world.R.Ray(_ray, DOWN), 2.5 * s, true, undefined, QUERY_SOLID, undefined, body,
     (col) => !world.entOf(col)?.creature,
   );
@@ -87,8 +102,8 @@ function walk(ent, dt, world) {
   // carried at standing height while it has the legs for it; otherwise it is just a body, and falls
   let standing = 0;
   for (const leg of rig.legs) if (!c.limbs[leg.part].lost) standing++;
-  const supported = !c.dead && !!hit && standing >= 2;
-  if (supported !== rig.supported) {
+  const supported = !c.dead && !!hit && standing >= 2 && !c.leap;
+  if (!climb && supported !== rig.supported) {
     rig.supported = supported;
     body.setGravityScale(supported ? 0 : 1, true);
   }
@@ -120,8 +135,14 @@ function walk(ent, dt, world) {
       leg.held = true;
     } else {
       // where this foot wants to be: its rest place under the body as the body now stands, a little ahead if moving
-      _home.copy(leg.foot).applyQuaternion(_q);
-      _home.set(t.x + _home.x + v.x * lead, floor, t.z + _home.z + v.z * lead);
+      if (climb) {
+        // (feeling for a foothold is only needed when there is a step to take)
+        if (leg.t >= 0) _home.copy(leg.hold);
+        else _home.copy(leg.foot).applyQuaternion(_q).add(t).addScaledVector(v, lead);
+      } else {
+        _home.copy(leg.foot).applyQuaternion(_q);
+        _home.set(t.x + _home.x + v.x * lead, floor, t.z + _home.z + v.z * lead);
+      }
       if (leg.held) {
         // coming back from a held pose: step down from where the foot is
         leg.held = false;
@@ -129,13 +150,18 @@ function walk(ent, dt, world) {
         leg.t = 0;
         busy[leg.set]++;
       } else if (leg.t < 0) {
-        const d = Math.hypot(leg.planted.x - _home.x, leg.planted.z - _home.z);
+        let d = Math.hypot(leg.planted.x - _home.x, leg.planted.z - _home.z);
+        if (climb) {
+          _seg.subVectors(leg.planted, _home);
+          d = _seg.addScaledVector(_up, -_seg.dot(_up)).length(); // how far behind it is along the wall
+        }
         if (d > 1.5 * s) {
-          leg.planted.copy(_home); // the body was moved from under it
+          leg.planted.copy(climb ? hold(world, leg, t, v, 0, s) : _home); // the body was moved from under it
         } else if (d > STEP * s * 2.2 || (d > (speed > 0.2 ? STEP : SETTLE) * s && !busy[1 - leg.set])) {
           // far enough behind, and the other set is on the ground (or it can't wait any longer)
           leg.from.copy(leg.planted);
           leg.t = 0;
+          if (climb) leg.hold.copy(hold(world, leg, t, v, lead * 2, s));
           busy[leg.set]++;
         }
       }
@@ -143,7 +169,7 @@ function walk(ent, dt, world) {
         leg.t += dt / stepTime;
         const k = Math.min(1, leg.t), e = k * k * (3 - 2 * k);
         _foot.lerpVectors(leg.from, _home, e);
-        _foot.y += Math.sin(Math.PI * k) * LIFT * s;
+        _foot.addScaledVector(_up, Math.sin(Math.PI * k) * LIFT * s);
         if (leg.t >= 1) { leg.planted.copy(_home); leg.t = -1; busy[leg.set]--; }
       } else {
         _foot.copy(leg.planted);

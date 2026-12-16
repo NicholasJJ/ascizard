@@ -2,14 +2,17 @@
 //
 // The starter dungeon is inside a mountain on the south edge of it, and its
 // cave mouth opens onto a ledge at (MOUTH_X, 0, 0) looking north, so the first thing
-// the player sees of the world is most of it: the long slope down, a lake, a
-// village, a forest, a castle on its hill, and out on the water an island that
+// the player sees of the world is most of it: the long slope down to a bay with
+// a ship in it, a village, a castle on its hill, and out on the water an island that
 // is all one mountain: the dragon's, and where the peddler's treasure is buried
 // (the map of it is page/MapScreen.js, drawn from the numbers in this file).
 import * as THREE from 'three';
 import { FLAG } from '../world/World.js';
 import { boxPoints, prismPoints, gablePoints, rockPoints, fbm, smoothstep, mulberry32 } from '../world/shapes.js';
 import * as model from './models.js';
+import { addSea } from '../world/sea.js';
+import { CLEAN, yawQuat, brigParts, fleet, sunAt } from './coast.js';
+import { rowingBoat } from './seaside.js';
 import { COLOR } from '../config.js';
 
 const SIZE = 1400, SEGMENTS = 280; // squares of 5 m: the cave mouth below is laid out on that grid
@@ -30,8 +33,11 @@ export const PLACES = {
 /** The island the lair stands on is this far across at the waterline, and the sea round it reaches this far out. */
 export const ISLAND_R = 130, SEA_R = 245;
 export const LAKE_R = 112, FOREST_R = 150;
-/** Height of the sea's surface. */
+/** Height of the sea's surface. It is in everywhere the land is lower than this. */
 export const WATER = VALLEY - 6;
+export const wet = (x, z) => height(x, z) < WATER;
+/** The ship lies here (from the shore: against the open sky, with the sun behind her), and this is the boat on the shore that would get you to her. */
+export const SHIP = { x: MOUTH_X + 14, z: -342 }, ASHORE = { x: MOUTH_X + 22, z: -266 };
 /** The cliff over the cave mouth rises this much in its first 5 m. The dungeon's rock is cut to match. */
 export const CLIFF = 30;
 
@@ -49,7 +55,6 @@ const ICON = {
   dragon: [['\\\\_/^\\_//', '    V~~   '], ['~^v^~'], ['w']],
 };
 
-const yawQuat = (a) => ({ x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) });
 const near = (x, z, p) => Math.hypot(x - p.x, z - p.z);
 
 /** Height of the land. z < 0 is the country; z > 0 is the mountain the dungeon is in. */
@@ -68,8 +73,10 @@ export function height(x, z) {
   h -= 24 * sea; // the sea bed
   h += 300 * (1 - smoothstep(0, ISLAND_R + 14, near(x, z, PLACES.lair))) ** 1.3; // the dragon's mountain, straight up out of the water
   h += 20 * (1 - smoothstep(10, 70, near(x, z, PLACES.castle))); // the castle's hill
-  h -= 12 * (1 - smoothstep(70, 125, near(x, z, PLACES.lake))); // the lake's hollow
-  h += 150 * smoothstep(500, 690, Math.max(Math.abs(x), -z)) * (1 - sea); // mountains round the rim (the sea runs out between them)
+  h -= 12 * (1 - smoothstep(70, 125, near(x, z, PLACES.lake))); // the bay's hollow
+  h += 10 * (1 - smoothstep(44, 90, near(x, z, PLACES.village))); // the village keeps its feet dry
+  const gap = 1 - smoothstep(90, 190, Math.abs(x + 30)); // low country to the north, so that the ship has the sky behind her
+  h += 150 * smoothstep(500, 690, Math.max(Math.abs(x), -z)) * (1 - sea) * (1 - gap * 0.93); // mountains round the rim (the sea runs out between them)
   return h;
 }
 
@@ -85,34 +92,17 @@ export function buildOverworld(world) {
     hole: (x, z) => Math.abs(x - MOUTH_X) < 5 && z > 0 && z < 5,
   });
   const H = (x, z) => terrain.heightAt(x, z);
-  const fixed = (name, x, z, pieces, icons, extra = {}) => world.addConvex({ name, position: [x, H(x, z) - 0.2, z], pieces, icons, ...extra });
+  const fixed = (name, x, z, pieces, icons, extra = {}) => world.addConvex({ name, position: [x, H(x, z) - 0.2, z], pieces, icons, flags: FLAG.TONE, noMirror: name === 'pine', ...extra });
 
-  // ---- the lake -----------------------------------------------------------------------
-  const { lake } = PLACES;
-  world.addConvex({
-    name: 'the lake',
-    position: [lake.x, H(lake.x, lake.z) + 5, lake.z],
-    pieces: [prismPoints(112, 112, 0.5, 24, 0)],
-    sliceable: false,
-    backdrop: true,
-    fill: '~',
-    color: COLOR.WATER,
-    flags: FLAG.FLAT | FLAG.NO_DEPTH,
-  });
-
-  // ...and the sea it opens into to the north-east, with the dragon's island in it
-  const { lair } = PLACES;
-  world.addConvex({
-    name: 'the sea',
-    position: [lair.x, WATER, lair.z],
-    pieces: [prismPoints(SEA_R + 8, SEA_R + 8, 0.5, 32, 0)],
-    sliceable: false,
-    backdrop: true,
-    fill: '~',
-    color: COLOR.WATER,
-    flags: FLAG.FLAT | FLAG.NO_DEPTH,
-  });
-  const dry = (x, z) => near(x, z, lair) > SEA_R + 12; // nothing grows in the sea
+  // ---- the sea, and the sun over it -------------------------------------------------------
+  // None of it can be seen from in the mountain, so it sleeps until you come out (escape.js).
+  const sea = addSea(world, { level: WATER, sun: sunAt(-13, 15), terrain, size: SIZE });
+  sea.sleep(true);
+  const dry = (x, z) => H(x, z) > WATER + 1.5;
+  const afloat = fleet(world, sea, 5);
+  afloat('a ship', SHIP.x, SHIP.z, 1.35, brigParts());
+  const boat = rowingBoat();
+  for (const part of [...boat.sides, boat.floor, boat.fittings]) world.addConvex({ name: 'rowing boat', position: [ASHORE.x, H(ASHORE.x, ASHORE.z) - 0.05, ASHORE.z], rotation: yawQuat(0.5), pieces: part, flags: CLEAN, toughness: 8, flammable: 1 });
 
   // ---- a village ----------------------------------------------------------------------
   const { village } = PLACES;
@@ -176,7 +166,7 @@ export function buildOverworld(world) {
       },
     });
   }
-  return { terrain, H };
+  return { terrain, H, sea };
 }
 
 /**

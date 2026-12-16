@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { COLS, ROWS, VIEW_ROWS, SSX, SSY, FOV_Y, COLOR } from './config.js';
 import { AsciiScreen } from './ascii/AsciiScreen.js';
 import { AsciiView, GROUND_MODES } from './ascii/AsciiView.js';
+import { wrap } from './ascii/bubble.js';
 import { World } from './world/World.js';
 import { Player } from './player/Player.js';
 import { Editor } from './edit/Editor.js';
@@ -15,14 +16,20 @@ import { buildDemo } from './level/demo.js';
 import { buildVillage } from './level/village.js';
 import { buildDungeon } from './level/dungeon.js';
 import { buildEscape } from './level/escape.js';
+import { buildBeach } from './level/beach.js';
+import { buildShip } from './level/ship.js';
+import { arrive, remember } from './level/voyage.js';
 import { Home } from './page/Home.js';
 
 // The game starts in the escape scene: rooted in a cell, in front of a jar and
 // a barred doorway (see page/Home.js, which also lists the ?at= cheats for
 // skipping ahead). ?scene=dungeon: the old crawl to try combat in.
 // ?scene=village: the visual test scene, with people to talk to. ?scene=demo:
-// the spell sandbox. N in walk mode steps through them.
-const SCENES = { escape: buildEscape, dungeon: buildDungeon, village: buildVillage, demo: buildDemo };
+// the spell sandbox. ?scene=ship: the deck of your ship, to choose an island from. ?scene=beach: one of them.
+// N in walk mode steps through them.
+const SCENES = { escape: buildEscape, dungeon: buildDungeon, village: buildVillage, beach: buildBeach, ship: buildShip, demo: buildDemo };
+// ?scene=sketch&name=NAME: walk round a level drawn in /editor.html (not one of the scenes N steps through).
+const SKETCH = async (world, game) => (await import('./level/sketch.js')).loadSketch(world, game);
 
 const STEP = 1 / 60;
 const LOOK = 0.0023;
@@ -40,6 +47,11 @@ class Game {
     this.acc = 0;
     this.last = 0;
     this.time = 0;
+    this.use = null; // what F does here, if anything: a scene sets it
+    this.shake = 0; // how hard everything is shaking: dies away by itself
+    this.onDeath = null; // a scene's own idea of what happens when you die, after the usual
+    this.drawn = []; // (screen, dt) functions a scene has to draw over the view
+    this.wave = null; // the sea coming up over the view, between one place and another (level/voyage.js)
   }
 
   async init() {
@@ -62,13 +74,15 @@ class Game {
     this.combat = new Combat(this);
     this.fire = new Fire(this);
     const scene = new URLSearchParams(location.search).get('scene');
-    this.scene = SCENES[scene] ? scene : 'escape';
-    const info = SCENES[this.scene](this.world, this) ?? {};
+    this.scene = SCENES[scene] || scene === 'sketch' ? scene : 'escape';
+    const info = (await (SCENES[this.scene] ?? SKETCH)(this.world, this)) ?? {}; // (some have models to fetch first)
     this.start = info.start ?? { x: 0, y: 0, z: 0 };
     this.player = new Player(this.world, this.camera, this.start, info.yaw ?? 0);
+    this.player.look(0, info.pitch ?? 0);
     // the house: the foo economy, the shop and the cave button
     this.home = info.home && Home.wanted() ? new Home(this, info.home) : null;
     this.bind();
+    arrive(this);
     this.say(info.intro ?? 'You know two spells of un-writing: erase and indent. Find glyphs to write with.', 9);
     requestAnimationFrame((t) => this.frame(t));
   }
@@ -76,11 +90,14 @@ class Game {
   say(msg, seconds = 5) {
     this.said = (this.said ?? 0) + 1;
     this.msg = msg;
-    this.msgT = seconds;
+    // something too long for the line is shown a line's worth at a time
+    this.msgPages = wrap(msg, COLS - 5);
+    this.msgT = this.msgFor = Math.max(seconds, this.msgPages.length > 1 ? this.msgPages.length * 4.5 : 0);
   }
 
   learn(glyph) {
     this.glyphs.add(glyph);
+    remember(glyph);
     this.say(`You learn the glyph ${glyph} (${GLYPHS[glyph].name}). Press E, then type it onto the world.`, 9);
   }
 
@@ -154,6 +171,7 @@ class Game {
         e.preventDefault();
         return;
       }
+      if ((e.code === 'KeyF' || e.code === 'Enter') && !e.repeat) this.use?.();
       if (e.code === 'KeyG') this.cycleGround();
       if (e.code === 'KeyH') this.toggleShadows();
       if (e.code === 'KeyN') this.nextScene();
@@ -226,6 +244,13 @@ class Game {
     this.fx.update(dt);
     this.world.sync();
     this.player.updateCamera();
+    if (this.shake > 0.01) {
+      this.shake *= Math.max(0, 1 - 3 * dt);
+      const k = this.shake * 0.05, t = this.time;
+      this.camera.rotation.x += k * Math.sin(t * 47);
+      this.camera.rotation.z += k * Math.sin(t * 39 + 1);
+      this.camera.updateMatrixWorld();
+    }
     this.view.render();
     // Edits still in their coyote time are drawn as plain text over the view;
     // once it runs out the world is changed and re-rendered to match.
@@ -237,7 +262,9 @@ class Game {
     if (this.combat.flash > 0) this.wince();
     this.price();
     this.dialogue.update(dt);
+    for (const draw of this.drawn) draw(this.screen, dt);
     this.dialogue.overlay(this.screen);
+    this.wave?.overlay(this.screen, dt);
     this.drawHud();
     this.editor.overlay(this.screen, this.time);
     this.screen.draw();
@@ -306,7 +333,10 @@ class Game {
         put(`  ${what}`, COLOR.SOFT);
       }
     }
-    if (this.msgT > 0) s.write(1, top + 2, `> ${this.msg}`.slice(0, COLS - 2));
+    if (this.msgT > 0) {
+      const n = this.msgPages.length, page = Math.min(n - 1, Math.floor((1 - this.msgT / this.msgFor) * n));
+      s.write(1, top + 2, `> ${this.msgPages[page]}`);
+    }
     else {
       const help = this.mode === 'walk'
         ? 'WASD move (Shift run, C sneak) | mouse/arrows look | Space jump | E edit the text | N next scene'

@@ -28,8 +28,9 @@
 //   ?at=NAME    start over and skip ahead to a point in the opening: see STAGES
 //   ?foo=N      have N foo (as much as the jar holds)
 //   ?home=off   no opening at all: the dungeon as a plain test scene
+import { forget } from '../level/voyage.js';
 import { COLS, ROWS, VIEW_ROWS, COLOR } from '../config.js';
-import { GROUP, groups } from '../world/World.js';
+import { GROUP, groups, QUERY_SOLID } from '../world/World.js';
 import { Economy, ITEMS } from './economy.js';
 import { Cave } from './cave.js';
 import { CaveScreen } from './CaveScreen.js';
@@ -92,6 +93,7 @@ export class Home {
     const at = query.get('at'), foo = query.get('foo');
     if (query.has('reset') || at !== null) {
       try { this.storage?.removeItem(SAVE_KEY); } catch { /* nothing to reset */ }
+      forget(); // and whatever was found and done out at sea
     }
     this.load();
     this.screen = new CaveScreen({ econ: this.econ, cave: this.cave });
@@ -361,6 +363,19 @@ export class Home {
     if (fresh) { combat.hp = s.maxHp; combat.magic = s.maxMagic; }
   }
 
+  /** Has the wizard a clear view of the peddler himself (through a hole dug in the wall), or gone round to his side of it? */
+  seesPeddler() {
+    const { player, world } = this.game;
+    const { peddler, frame } = this.site;
+    const eye = player.eye, t = peddler.body.translation();
+    if (frame.local(eye).v < 0) return true;
+    const d = { x: t.x - eye.x, y: t.y + 1.3 - eye.y, z: t.z - eye.z };
+    const len = Math.hypot(d.x, d.y, d.z) || 1;
+    d.x /= len; d.y /= len; d.z /= len;
+    const hit = world.physics.castRay(new world.R.Ray(eye, d), len, true, undefined, QUERY_SOLID);
+    return !hit || world.entOf(hit.collider) === peddler;
+  }
+
   // ---- the cave button ----------------------------------------------------------
 
   /** Put a full-screen screen up: 'cave' (which slides in from above) or 'map'. */
@@ -475,7 +490,9 @@ export class Home {
     if (econ.full) flags.add('seen-full');
     if (econ.earned >= KNOCK_AT) flags.add('knocked');
     site.peddler.talk = flags.has('knocked') ? 'peddler' : undefined; // no one is there until the knock
-    site.peddler.voiceAt = this.rooted ? site.knockAt : null; // until the wizard can go and look, he is a voice at the hole
+    // He is a voice at the hole for as long as the wizard is on this side of the wall and can't see him, legs or
+    // no legs: his words must not jump when the view comes loose.
+    site.peddler.voiceAt = this.rooted || !this.seesPeddler() ? site.knockAt : null;
     if (game.dialogue.partner === site.peddler) flags.add('peddler-met');
     this.applyStats();
 
@@ -545,16 +562,20 @@ export class Home {
     if (!this.eyes) screen.clearRows(0, VIEW_ROWS - 1); // no eyes: nothing to see but words
 
     const lines = this.story();
-    lines.forEach(([text, color], i) => screen.write(TEXT_C, 1 + i, text, color));
+    // (with a clear space each side, so it can be read over whatever is drawn behind it)
+    const label = (r, text, color) => screen.write(TEXT_C - 1, r, ` ${text} `, color);
+    lines.forEach(([text, color], i) => { if (text) label(1 + i, text, color); });
     this.buttons = [];
     let r = 2 + lines.length;
-    const button = (label, key, open) => {
-      screen.write(TEXT_C, r, label, COLOR.INK);
-      if (!this.rooted) screen.write(TEXT_C + label.length + 1, r, `(${key})`, COLOR.SOFT);
-      this.buttons.push({ c: TEXT_C, r: r++, w: label.length, open });
+    const button = (name, key, open) => {
+      label(r, name, COLOR.INK);
+      if (!this.rooted) screen.write(TEXT_C + name.length + 1, r, `(${key}) `, COLOR.SOFT);
+      this.buttons.push({ c: TEXT_C, r: r++, w: name.length, open });
     };
     if (this.econ.owned.cave) button('[ cave ]', 'F', 'cave');
     if (flags.has('has-map')) button('[ map ]', 'M', 'map');
+    // speech bubbles keep off all this (see dialogue/Dialogue.js)
+    game.keepClear = [{ c0: 0, r0: 0, c1: TEXT_C + 1 + Math.max(...lines.map(([text]) => text.length), 10), r1: r }];
 
     if (flags.has('knocked') && !flags.has('peddler-met') && this.time % 3 < 1.5) {
       const at = view.project(site.knockAt);

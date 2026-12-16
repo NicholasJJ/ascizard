@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "art": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b -P art/dungeon.py",
+    "art:kraken": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b -P art/kraken.py",
+    "art:export": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b art/escape.blend -P art/export.py"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",

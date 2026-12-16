@@ -32,7 +32,7 @@ Hm? Speak up.
   matches `dragon`). A keyword of several words (`old mill`) must appear as a
   phrase. The **first** word is the one that floats up as a hint.
 - **Answer** — the lines after the heading. Consecutive lines are joined; a
-  **blank line** starts a new line of speech, typed out underneath.
+  **blank line** starts a new remark, typed out after a beat in the same bubble.
 - **`---`** — separates what is said the first time from what is said the
   next time, and so on. The last one repeats.
 - **`[*]`** — said when nothing matches. Its `---` alternatives are used in
