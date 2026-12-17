@@ -129,6 +129,129 @@ export const ARCHER = {
   chunkName(chunk) { return mainPart(chunk) === 'bow' ? "goblin's bow" : GOBLIN.chunkName(chunk); },
 };
 
+// ---- kobold ----------------------------------------------------------------------
+//
+// Lanky, stooped and quick: long thin legs, long arms that hang to its knees
+// (a spear in one, claws on both), a snouted head with horns, and a long tail
+// in four pieces. Every piece of the tail can be cut off; each one gone leaves
+// it worse balanced, and slower. (The crag's: level/crag.js.)
+
+const TAIL = ['tail0', 'tail1', 'tail2', 'tail3'];
+
+function koboldModel() {
+  const pieces = [];
+  // legs: hip, a knee out in front, and the foot back under it, with long toes forward
+  for (const [name, sx] of [['legL', -1], ['legR', 1]]) {
+    const hip = [sx * 0.1, 0.86, -0.02], knee = [sx * 0.12, 0.48, 0.13], ankle = [sx * 0.11, 0.1, -0.06];
+    pieces.push(part(name, beam(hip, knee, 0.09)), part(name, beam(knee, ankle, 0.07)), part(name, boxPoints(0.08, 0.06, 0.24, sx * 0.11, 0.03, 0.04)));
+  }
+  // a narrow body, leaning forward
+  pieces.push(part('torso', at(rotatePoints(boxPoints(0.3, 0.5, 0.2), 'x', 0.3), 0, 1.1, 0.06)));
+  pieces.push(part('torso', boxPoints(0.24, 0.16, 0.18, 0, 0.86, -0.01))); // (its hips)
+  // the head, well forward on a thin neck: a skull, a long snout, two horns swept back
+  pieces.push(part('head', beam([0, 1.3, 0.15], [0, 1.45, 0.24], 0.08)));
+  pieces.push(part('head', at(ellipsoidPoints(0.11, 0.1, 0.12), 0, 1.5, 0.26)));
+  pieces.push(part('head', boxPoints(0.09, 0.07, 0.2, 0, 1.46, 0.44)));
+  for (const sx of [-1, 1]) pieces.push(part('head', beam([sx * 0.06, 1.58, 0.22], [sx * 0.1, 1.7, 0.04], 0.035, 0.01)));
+  // arms: shoulder, elbow, a hand down by the knee, and claws
+  for (const [name, sx, reach] of [['armL', -1, 0.12], ['armR', 1, 0.34]]) {
+    const sh = [sx * 0.13, 1.27, 0.1], el = [sx * 0.27, 0.96, 0.14 + reach * 0.4], hand = [sx * 0.26, 0.66, 0.2 + reach]; // (the shoulder inside the body, or a cut anywhere would leave the arm loose)
+    pieces.push(part(name, beam(sh, el, 0.07)), part(name, beam(el, hand, 0.06)));
+    for (const k of [-1, 0, 1]) pieces.push(part(name, beam(hand, [hand[0] + k * 0.035, hand[1] - 0.12, hand[2] + 0.05], 0.022, 0.005)));
+  }
+  // a spear, in the right hand, held low and pointing ahead
+  pieces.push(part('spear', beam([0.26, 0.5, -0.3], [0.26, 0.82, 1.25], 0.04, 0)));
+  pieces.push(part('spear', beam([0.26, 0.8, 1.2], [0.26, 0.86, 1.45], 0.07, 0)));
+  // the tail: down from the hips, along the ground behind, and the tip curling up
+  const path = [[0, 0.84, -0.1], [0, 0.66, -0.46], [0, 0.46, -0.84], [0, 0.36, -1.22], [0, 0.46, -1.56]];
+  TAIL.forEach((name, k) => pieces.push(part(name, beam(path[k], path[k + 1], 0.12 - k * 0.022, 0.03))));
+  return pieces;
+}
+
+export const KOBOLD = {
+  kind: 'kobold',
+  model: koboldModel,
+  icons: [['  o>', ' /|\\', '_/ \\'], ['k']],
+  hp: 26,
+  toughness: 900,
+  partTough: { head: 2, spear: 4, tail0: 0.8, tail1: 0.6, tail2: 0.5, tail3: 0.5 },
+  core: ['torso'],
+  flammable: 0.6,
+  sight: 16,
+  fov: 2.4,
+  hearing: 1.2,
+  eye: 1.5,
+  shouts: ['Yip! Yip!', 'Thief! Thief!', 'Stick it! Stick it!'],
+  speed: 2.7,
+  standoff: 5,
+  lunge: 3.2,
+  attack: { reach: 2.1, damage: 4, windup: 0.55, rest: 4.5, text: "The kobold's spear finds you." },
+  limbs: {
+    head: { vital: true }, legL: { bonus: 5 }, legR: { bonus: 5 }, armL: { bonus: 4 }, armR: { bonus: 4 },
+    ...Object.fromEntries(TAIL.map((t) => [t, { bonus: 2, keep: 0.5 }])),
+  },
+  vitalText: () => 'The kobold loses its head.',
+  adapt(c) {
+    const lost = (p) => c.limbs[p].lost;
+    const msg = [];
+    const legs = (lost('legL') ? 0 : 1) + (lost('legR') ? 0 : 1);
+    const tail = TAIL.filter((t) => !lost(t)).length; // (pieces of it it still has)
+    const had = c.tailLeft ?? TAIL.length;
+    if (tail < had) msg.push(tail ? 'A length of its tail drops off and lies there twitching. The kobold wobbles.' : 'The last of its tail comes off. It reels about, all its balance gone.');
+    c.tailLeft = tail;
+    const speed = this.speed * [0.2, 0.45, 1][legs] * (0.55 + 0.45 * (tail / TAIL.length));
+    if (legs < (c.legsLeft ?? 2)) msg.push(legs ? 'The kobold hops on, on one long leg.' : 'The kobold drags itself along on its long arms.');
+    c.legsLeft = legs;
+    c.speed = speed;
+    if (lost('armR') && c.attack.reach > 1.5) {
+      c.attack = lost('armL')
+        ? { reach: 0.9, damage: 2, windup: 0.6, rest: 4, text: 'The kobold snaps at you with its snout.' }
+        : { reach: 1.5, damage: 3, windup: 0.5, rest: 4, text: 'The kobold rakes you with its claws.' };
+      msg.push(lost('armL') ? 'Its spear arm falls away. It has only its teeth now.' : 'Its spear arm falls away. It comes at you with the claws of the other.');
+    } else if (lost('armL') && lost('armR') && c.attack.reach > 1) {
+      c.attack = { reach: 0.9, damage: 2, windup: 0.6, rest: 4, text: 'The kobold snaps at you with its snout.' };
+      msg.push('No arms left. It snaps at you instead.');
+    }
+    return msg.join(' ');
+  },
+  chunkName(chunk) {
+    const p = mainPart(chunk);
+    if (p === 'spear') return "kobold's spear";
+    if (TAIL.includes(p)) return 'twitching length of kobold tail';
+    const what = { legL: 'leg', legR: 'leg', armL: 'arm', armR: 'spear arm', head: 'head', torso: 'half' }[p] ?? 'piece';
+    return `severed kobold ${what}`;
+  },
+};
+
+/** A kobold with a bow, at a post it doesn't leave (a watchtower, a wall), as the goblin archer is. */
+function koboldArcherModel() {
+  const body = koboldModel().filter((p) => p.part !== 'spear');
+  const bow = [];
+  for (let i = 0; i < 6; i++) {
+    const a0 = -0.9 + (i * 1.8) / 6, a1 = -0.9 + ((i + 1) * 1.8) / 6;
+    const p0 = [0.26, 1.15 + Math.sin(a0) * 0.5, 0.62 + Math.cos(a0) * 0.12 - 0.12], p1 = [0.26, 1.15 + Math.sin(a1) * 0.5, 0.62 + Math.cos(a1) * 0.12 - 0.12];
+    bow.push(part('bow', beam(p0, p1, 0.035, 0.01)));
+  }
+  return [...body, ...bow];
+}
+
+export const KOBOLD_ARCHER = {
+  ...KOBOLD,
+  kind: 'kobold archer',
+  model: koboldArcherModel,
+  partTough: { ...KOBOLD.partTough, bow: 3 },
+  sight: 30,
+  fov: 2.6,
+  shouts: ['Yip! Down there!', 'Intruder! Intruder!', 'In the trees!'],
+  ranged: { every: 2.4, speed: 30, damage: 3, text: 'An arrow finds you!' },
+  adapt(c) {
+    const msg = KOBOLD.adapt.call(this, c);
+    if (c.limbs.armR.lost && c.ranged !== false) { c.ranged = false; return 'Its drawing arm falls away. It has nothing to shoot with now.'; }
+    return msg;
+  },
+  chunkName(chunk) { return mainPart(chunk) === 'bow' ? "kobold's bow" : KOBOLD.chunkName(chunk); },
+};
+
 // ---- spiders ---------------------------------------------------------------------
 //
 // One build at any size: a giant one to fight, and little ones that come with it.

@@ -18,7 +18,7 @@ import { COLS, VIEW_ROWS, COLOR } from '../config.js';
  *   meets   what lies in wait on the way there, the first time (level/kraken.js)
  */
 export const CHART = [
-  { id: 'the-crag', name: 'the crag', at: [-82, 150], hear: ['crag', 'fort', 'cliff', 'forest', 'cherry', 'blossom', 'pines'], scene: 'scene=crag', about: 'a goblin fort on a cliff, over a forest of cherry blossom', gives: '@' },
+  { id: 'the-crag', name: 'the crag', at: [-82, 150], hear: ['crag', 'fort', 'cliff', 'forest', 'cherry', 'blossom', 'pines', 'kobold', 'kobolds'], scene: 'scene=crag', about: 'a kobold fort on a cliff, over a forest of cherry blossom', gives: '@' },
   { id: 'quiet-shore', name: 'the quiet shore', at: [-58, 205], hear: ['shore', 'beach', 'lighthouse', 'quiet'], scene: 'scene=beach', about: 'a lighthouse, and nobody about' },
   { id: 'the-standing-keep', name: 'the standing keep', at: [-21, 195], hear: ['keep', 'standing', 'castle'], scene: 'scene=sketch&name=the-standing-keep', about: 'a strongroom on four tall pillars', gives: '@' },
   { id: 'the-counting-house', name: 'the counting house', at: [24, 215], hear: ['counting', 'bank', 'house', 'vault'], scene: 'scene=sketch&name=the-counting-house', about: 'a goblin bank, and what is in it' },

@@ -3,7 +3,7 @@
 // the dragon, unless ?finale=NAME or localStorage 'ascizard.finale' says otherwise
 // (the others are kept, for islands still to come):
 //
-//   swarm    the alarm goes up. Every goblin on the island comes for you, and
+//   swarm    the alarm goes up. Every kobold on the island comes for you, and
 //            more keep coming: out of the barracks, out of the tents, out of the
 //            trees, and some of them are waiting for you at the jetty
 //   fuse     the war chest was wired to the powder in the cellar. A minute and a
@@ -22,9 +22,9 @@
 // keep, walls (entities), trees, powder, tents, barracks, gate: { x, y, z }, path: [[x, z], ...] from the ship
 // inland, jetty: { x, y, z } }. It returns { update(dt) }, to be called every step.
 import * as THREE from 'three';
-import { alert, spawn, GOBLIN } from '../combat/creatures.js';
+import { alert, spawn, KOBOLD } from '../combat/creatures.js';
 import { rockPoints, mulberry32 } from '../world/shapes.js';
-import { dragon } from './models.js';
+import { dragon, flap } from './models.js';
 import { STONE } from './props.js';
 import { QUERY_SOLID } from '../world/World.js';
 import { COLOR, COLS } from '../config.js';
@@ -98,7 +98,7 @@ function rockfall(world, game, rng, { x0 = -90, x1 = 60, z = -64, top = 56 } = {
   world.addConvex({ name: 'falling rock', type: 'dynamic', position: [x, top + 1, z - 1 + rng() * 2], pieces: [rockPoints(rng, s * 1.3, s, s * 1.1, 12)], ...STONE, linvel: { x: (rng() - 0.5) * 2, y: 0, z: 2 + rng() * 3 }, life: 30 });
 }
 
-/** Goblins that know where you are. */
+/** Kobolds that know where you are. */
 function rouse(game) {
   for (const ent of game.combat.creatures) if (!ent.creature.dead) alert(ent, game, false);
 }
@@ -124,7 +124,7 @@ function swarm(ctx, run) {
   // where more come from: the fort's doors, the tents in the camp, and the trees along the path
   const doors = [ctx.barracks, ctx.gate, ...ctx.tents];
   const trees = path.map(([x, z]) => ({ x: x + 12, z: z + 4 })).concat(path.map(([x, z]) => ({ x: x - 12, z: z - 4 })));
-  const out = (p) => { const g = spawn(world, GOBLIN, p.x, p.z, rng() * 6.3, p.y ?? H(p.x, p.z)); g.creature.speed *= 1.1; alert(g, game, false); spawned.push(g); return g; };
+  const out = (p) => { const g = spawn(world, KOBOLD, p.x, p.z, rng() * 6.3, p.y ?? H(p.x, p.z)); g.creature.speed *= 1.1; alert(g, game, false); spawned.push(g); return g; };
   return {
     start() {
       game.shake = 0.5;
@@ -150,10 +150,10 @@ function swarm(ctx, run) {
       if (!ambush && Math.hypot(me.x - jetty.x, me.z - jetty.z) < 75) {
         ambush = true;
         for (let i = 0; i < 4; i++) out({ x: jetty.x - 6 + i * 4, z: jetty.z - 8 - (i % 2) * 3 });
-        game.say('There are goblins on the beach, between you and the ship. They got there first.', 6);
+        game.say('There are kobolds on the beach, between you and the ship. They got there first.', 6);
       }
     },
-    away() { game.say('The plank comes in with a goblin still on it, and goes into the sea with it. She stands out of the cove, with a beach full of goblins shaking their fists behind her.', 10); },
+    away() { game.say('The plank comes in with a kobold still on it, and goes into the sea with it. She stands out of the cove, with a beach full of kobolds shaking their spears behind her.', 10); },
   };
 }
 
@@ -276,8 +276,9 @@ function wyrm(ctx, run) {
   const rng = mulberry32(17);
   const pos = new THREE.Vector3(ctx.prize.x + 40, ctx.prize.y + 70, ctx.prize.z - 260), ahead = new THREE.Vector3();
   let mode = 'arriving', k = 0, wait = 0, pass = null, breathed = 0;
-  const ent = world.addConvex({ name: 'the dragon', position: pos.toArray(), pieces: dragon().map((pts) => pts.map((p) => p.clone().multiplyScalar(1.9))), anchored: false, toughness: 4000, noShadow: true, icons: [[' __/^\\__ ', '<__ o __>', '   \\_/   '], ['~^v^~'], ['v']], iconCull: 0.03, sliceable: false });
+  const ent = world.addConvex({ name: 'the dragon', position: pos.toArray(), pieces: dragon(1.9), anchored: false, toughness: 4000, noShadow: true, icons: [[' __/^\\__ ', '<__ o __>', '   \\_/   '], ['~^v^~'], ['v']], iconCull: 0.03, sliceable: false });
   for (const piece of ent.pieces) piece.collider.setEnabled(false);
+  flap(ent, 1.9);
   /** A run at a point: in from far off along a heading, down low over it, breathing, and up and away. */
   const plan = (at) => {
     // (at you, it comes along the face of the crag, not through it: across the line from you to the fort)

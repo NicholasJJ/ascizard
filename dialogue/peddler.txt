@@ -151,6 +151,17 @@ That dirt is just text, and malleable text at that... try deleting it to carve a
 
 And if you see any other pits besides the one to your cell, maybe try sending foo to them too.
 
+Oh, and it works the other way round. Type something in the cave and it comes out dirt.
+
+[type, typing, place, bridge, ramp, build, fill, gap, pit, jump]
+> needs: bought-cave
+> after: hello
+Typing works down there too, kid. Type over empty space in the cave and it turns to dirt. Four foo a letter, and don't ask me where the dirt comes from.
+
+Foo heading down a bottomless pit? Type it a bridge. Select the whole gap first and one keypress fills the lot.
+---
+Foo's got some go in it, too. Let it roll down a good long slope, type a little ramp at the bottom, and it'll jump right over a gap. Wheee.
+
 # ---- the story: kept back until the player can walk ----------------------------------------
 
 [island, wealth, treasure, map, gold, fortune, rich]

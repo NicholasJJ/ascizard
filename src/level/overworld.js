@@ -199,7 +199,7 @@ export function dragonFlyover(world, game, { away = false } = {}) {
   };
   game.say('A shadow slides over the ledge from behind you.', 3);
   let told = false;
-  return world.addConvex({
+  const ent = world.addConvex({
     name: 'the dragon',
     position: path.getPoint(0),
     pieces: model.dragon(),
@@ -234,4 +234,6 @@ export function dragonFlyover(world, game, { away = false } = {}) {
       }
     },
   });
+  model.flap(ent);
+  return ent;
 }

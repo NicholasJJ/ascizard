@@ -1,4 +1,4 @@
-// The crag: a goblin fort on top of a cliff, on an island of cherry trees.
+// The crag: a kobold fort on top of a cliff, on an island of cherry trees.
 //
 //   ?scene=crag        &from=x,y,z to start somewhere else in it
 //                      &pines: the forest as it was, of pines, with no wind in the grass
@@ -15,7 +15,7 @@
 //                  wood, and cheap to cut: the top comes down, and so does whoever
 //                  is on it. It makes a noise, though
 //   the crag       seventy metres of cliff, with the fort on top. Three ways up:
-//     the hoist      at the foot of the cliff, the goblins' lift: a platform tied
+//     the hoist      at the foot of the cliff, the kobolds' lift: a platform tied
 //                    down to a ring in a boulder, with its counterweight hung up
 //                    top. Cut the rope, and up it goes, with whoever is on it, to a
 //                    gantry on the south wall (where its keeper is asleep)
@@ -24,7 +24,7 @@
 //                    rusted grate across it. It comes up in a cellar deep under the
 //                    keep, and a stairwell goes on up through the rock into it
 //     the road       on the shallower east side, a spur of ground comes up
-//                    against the rock. The road climbs it, through the goblins'
+//                    against the rock. The road climbs it, through the kobolds'
 //                    camp halfway up, fenced, to the fort's gate
 //   the fort       a curtain wall with towers, a gate in the east side, barracks
 //                  along the west wall, and the keep: hall, armoury, and at the
@@ -41,7 +41,7 @@ import { CLEAN, inkLight, paddling, yawQuat } from './coast.js';
 import { spar, chest } from './seaside.js';
 import { barrel } from './models.js';
 import { WOOD, STONE, IRON, oilBarrel, table, candelabra } from './props.js';
-import { spawn, disturb, GOBLIN, ARCHER } from '../combat/creatures.js';
+import { spawn, disturb, KOBOLD, KOBOLD_ARCHER } from '../combat/creatures.js';
 import { CHART, known, takePrize, travelled } from './voyage.js';
 import { berth, atJetty } from './aboard.js';
 import { addSea } from '../world/sea.js';
@@ -52,6 +52,15 @@ import { plantCherry, addBloom, CHERRY_OUTLINE, CHERRY_FILLED } from './bloom.js
 export const ID = 'the-crag';
 export const TOP = 80, LEDGE = 42, CELLAR = 57; // (art/crag.py)
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
+
+/** The kobolds' chieftain, asleep by the war chest: a kobold, half as big again, and as hard to kill as two. */
+const BIG = 1.35;
+const CHIEFTAIN = {
+  ...KOBOLD, kind: 'kobold chieftain', hp: 70, eye: KOBOLD.eye * BIG, speed: KOBOLD.speed * 1.1,
+  shouts: ['MY CHEST!', 'Thief! THIEF!', 'Guards! Yip! Guards!'],
+  attack: { ...KOBOLD.attack, reach: KOBOLD.attack.reach * BIG, damage: 6, text: "The chieftain's spear goes right through you." },
+  model: () => KOBOLD.model().map((pts) => { for (const p of pts) p.multiplyScalar(BIG); return pts; }),
+};
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, k) => a + (b - a) * k;
 const ramp = (a, b, x) => clamp((x - a) / (b - a), 0, 1);
@@ -65,12 +74,12 @@ const WALL = { x0: -50, x1: 32, z0: -140, z1: -76, thick: 2.4, top: TOP + 9 }; /
 const GATE = { z0: -128, z1: -124, top: TOP + 6 };
 const KEEP = { x0: -32, x1: -10, z0: -136, z1: -114, thick: 2, floors: [TOP, TOP + 7, TOP + 14, TOP + 21] }; // (the last: its roof)
 const TOWERS = [{ x: 26, z: 50, yaw: 2.6 }, { x: -50, z: 6, yaw: 3.3 }, { x: 56, z: -16, yaw: 3.9 }];
-/** The paths, as lines of points: the one from the jetty to the goblins' road, and the one off it to the foot of the hoist. */
+/** The paths, as lines of points: the one from the jetty to the kobolds' road, and the one off it to the foot of the hoist. */
 const PATHS = [
   [[-30, 118], [-22, 96], [-4, 66], [16, 36], [40, 10], [64, -8], [84, -18], [88, -44], [87, -74], [86, -90], [85, -112], [82, -134], [66, -141], [46, -134], [32, -126]],
   [[-4, 66], [-8, 30], [-4, 0], [0, -30], [1, -60]],
 ];
-// The goblins' road climbs a long spur of ground, round the east side of the crag: up from the forest at a steady
+// The kobolds' road climbs a long spur of ground, round the east side of the crag: up from the forest at a steady
 // slope to their camp, level through it, and up again at the same slope to the top. (Points of PATHS[0]:)
 const ROAD = PATHS[0], CLIMB = 3, CAMP_IN = 7, CAMP_OUT = 8, ON_TOP = 12, ROAD_FOOT = 5;
 const ARC = ROAD.reduce((a, p, i) => (i ? [...a, a[i - 1] + Math.hypot(p[0] - ROAD[i - 1][0], p[1] - ROAD[i - 1][1])] : [0]), []);
@@ -337,7 +346,7 @@ export async function buildCrag(world, game) {
     const y = H(t.x, t.z);
     const { pieces, deck } = watchtower();
     const ent = world.addConvex({ name: 'a watchtower', position: [t.x, y - 0.2, t.z], rotation: yawQuat(t.yaw), pieces, ...WOOD, toughness: 6, flags: CLEAN });
-    const archer = spawn(world, ARCHER, t.x, t.z, t.yaw, y - 0.2 + deck);
+    const archer = spawn(world, KOBOLD_ARCHER, t.x, t.z, t.yaw, y - 0.2 + deck);
     return { ...t, ent, archer, pieces: ent.pieces, down: false, n: i };
   });
 
@@ -357,7 +366,7 @@ export async function buildCrag(world, game) {
   // stores waiting to go up, and the one who is meant to be loading them
   for (const [x, z] of [[hx + 4, hz + 6], [hx + 4.8, hz + 6.9], [hx + 4.4, hz + 6.4], [hx - 5, hz + 7], [hx + 6, hz + 3]]) world.addConvex({ name: 'crate', type: 'dynamic', pieces: [boxPoints(0.9, 0.9, 0.9)], position: [x, H(x, z) + 0.46, z], ...WOOD });
   oilBarrel(world, hx - 5.5, hz + 5.6, H(hx - 5.5, hz + 5.6));
-  spawn(world, GOBLIN, hx + 5.5, hz + 9, 0.4, H(hx + 5.5, hz + 9), { asleep: true });
+  spawn(world, KOBOLD, hx + 5.5, hz + 9, 0.4, H(hx + 5.5, hz + 9), { asleep: true });
 
   // ---- the fort ----
   const W = WALL, T = W.thick, y0 = TOP - 0.4;
@@ -456,7 +465,7 @@ export async function buildCrag(world, game) {
     },
   };
   wood('the hoist hut', [P(hx + 3, hx + 7, gy, gy + 2.6, gz - T + 0.1, gz - 0.2), gablePoints(4.4, 2.6, 1.2, gy + 2.6, 0.2).map((p) => p.add(V(hx + 5, 0, gz - 1.2)))].map((p, i) => (i ? rotatePoints(p.map((v) => v.clone().sub(V(hx + 5, 0, gz - 1.2))), 'y', Math.PI / 2).map((v) => v.add(V(hx + 5, 0, gz - 1.2))) : p)), { hatch: '=' });
-  const keeper = spawn(world, GOBLIN, hx + 2.2, gz - 1.2, Math.PI, gy, { asleep: true });
+  const keeper = spawn(world, KOBOLD, hx + 2.2, gz - 1.2, Math.PI, gy, { asleep: true });
 
   // the barracks, along the west wall: a long timber hall
   const BX0 = W.x0 + T, BX1 = W.x0 + T + 9, BZ0 = -114, BZ1 = -86, by = TOP, bh = 4;
@@ -522,7 +531,7 @@ export async function buildCrag(world, game) {
   const box = chest();
   const chestParts = [box.box, box.lid, box.gold].map((pieces, i) => world.addConvex({ name: 'the war chest', position: [CH.x, CH.y, CH.z], rotation: yawQuat(Math.PI), pieces: pieces.map((pts) => pts.map((p) => p.clone())), ...(i === 2 ? { flags: FLAG.FLAT | FLAG.EDGELESS | FLAG.GLYPH, fill: '$', color: COLOR.SUN } : { ...WOOD, flags: CLEAN }), sliceable: false }));
   candelabra(world, CH.x, roof - 0.4, CH.z, 2.2);
-  const warlord = spawn(world, { ...GOBLIN, kind: 'goblin warlord', hp: 70, shouts: ['MY CHEST!', 'Thief!', 'Guards!'] }, CH.x + 3.4, CH.z + 2.6, -2.4, f2, { asleep: true });
+  const warlord = spawn(world, CHIEFTAIN, CH.x + 3.4, CH.z + 2.6, -2.4, f2, { asleep: true });
 
   // the courtyard: a well, the stores by the hoist, a cart
   stone('the well', [at(prismPoints(1.3, 1.3, 0.9, 12, 0), -2, TOP, -100), ...[-1, 1].map((s) => P(-2 + s * 1.1 - 0.1, -2 + s * 1.1 + 0.1, TOP + 0.9, TOP + 2.6, -100.1, -99.9)), P(-3.3, -0.7, TOP + 2.6, TOP + 2.8, -100.15, -99.85)]);
@@ -562,8 +571,8 @@ export async function buildCrag(world, game) {
   const powder = [];
   for (const [x, z] of [[-24, -136.6], [-22.8, -136.6], [-21.6, -136.6], [-23.4, -135.5], [-22.2, -135.5]]) powder.push(world.addConvex({ name: 'a keg of black powder', type: 'dynamic', position: [x, CELLAR + 0.02, z], pieces: barrel(), ...WOOD, flammable: 3, color: COLOR.DANGER }));
 
-  // ---- the goblins ----
-  const g = (x, z, yaw, o = {}) => spawn(world, o.def ?? GOBLIN, x, z, yaw, o.y ?? H(x, z), o);
+  // ---- the kobolds ----
+  const g = (x, z, yaw, o = {}) => spawn(world, o.def ?? KOBOLD, x, z, yaw, o.y ?? H(x, z), o);
   const R = (pts, y) => pts.map(([x, z]) => ({ x, y: y ?? H(x, z), z }));
   // in the camp
   g(86.8, -59.4, 0.8, { y: cy }); g(89.4, -56.8, -2.4, { y: cy });
@@ -575,7 +584,7 @@ export async function buildCrag(world, game) {
   // on the walls
   g(-44, W.z1 - 1.2, 0, { y: W.top, route: R([[-44, W.z1 - 1.2], [24, W.z1 - 1.2]], W.top) });
   g(24, W.z0 + 1.2, 0, { y: W.top, route: R([[24, W.z0 + 1.2], [-44, W.z0 + 1.2]], W.top) });
-  g(W.x0 + 1.2, -128, Math.PI / 2, { y: W.top, def: ARCHER });
+  g(W.x0 + 1.2, -128, Math.PI / 2, { y: W.top, def: KOBOLD_ARCHER });
   // in the courtyard: one on rounds between the gate and the keep, two at the keep door
   g(20, -108, 0, { y: TOP, route: R([[20, -108], [-4, -110], [-4, -88], [20, -88]], TOP) });
   g(-24.5, -111.5, 0.2, { y: TOP }); g(-17.5, -111.5, -0.2, { y: TOP });
@@ -584,7 +593,7 @@ export async function buildCrag(world, game) {
   // in the keep
   g(-22, -119, Math.PI, { y: hallY, route: R([[-22, -119], [-22, -131], [-27, -131], [-27, -119]], hallY) });
   g(-18, -128, -1.2, { y: f1, asleep: true });
-  g(-21, -122, 0, { y: roof, def: ARCHER });
+  g(-21, -122, 0, { y: roof, def: KOBOLD_ARCHER });
 
   // ---- your ship ----
   const here = CHART.find((c) => c.id === ID) ?? { id: ID, name: 'the crag', about: '' };
@@ -641,7 +650,7 @@ export async function buildCrag(world, game) {
       }
     }
     // the hoist
-    once('hoist', Math.hypot(me.x - hx, me.z - hz) < 8 && me.y < FLOOR + 4, 'The goblins\' lift: a platform, with a rope going up from it to the top of the cliff. It is tied down to a ring in a boulder. Up there, something heavy is pulling at the other end.', 9);
+    once('hoist', Math.hypot(me.x - hx, me.z - hz) < 8 && me.y < FLOOR + 4, 'The kobolds\' lift: a platform, with a rope going up from it to the top of the cliff. It is tied down to a ring in a boulder. Up there, something heavy is pulling at the other end.', 9);
     if (lift.k > 0) once('rising', true, 'The rope parts. Far above, the counterweight drops, and the platform goes up the face of the cliff like a cork.', 7);
     if (lift.k >= 1 && !said.has('up')) {
       said.add('up');
@@ -653,7 +662,7 @@ export async function buildCrag(world, game) {
     once('cellar', inside && me.z < -112, 'A cellar, deep under the keep. Barrels, and kegs of something marked with skulls. A stair goes up, and up.', 7);
     once('camp', me.x > C.x0 - 6 && me.z < C.z1 + 8 && me.z > C.z0 - 4 && me.y > FLOOR + 6, 'A camp, fenced with sharpened stakes. The road goes up through it, to the fort.', 6);
     once('fort', me.y > TOP - 1 && me.x > W.x0 && me.x < W.x1 && me.z > W.z0 && me.z < W.z1, 'Inside the walls. The keep stands at the back, its door between two fires.', 6);
-    once('strongroom', Math.abs(me.y - 0.9 - f2) < 1.5 && me.x > IX0 && me.x < IX1 && me.z > IZ0 && me.z < IZ1, 'The top of the keep. A chest on a dais, its lid thrown back, gold in it; and next to it, asleep in a chair too small for it, the biggest goblin you have ever seen.', 10);
+    once('strongroom', Math.abs(me.y - 0.9 - f2) < 1.5 && me.x > IX0 && me.x < IX1 && me.z > IZ0 && me.z < IZ1, 'The top of the keep. A chest on a dais, its lid thrown back, gold in it; and next to it, asleep in a chair too small for it, a kobold half as big again as the others, its tail curled round the chair\'s legs.', 10);
     // the chest
     if (!won && Math.hypot(me.x - CH.x, me.z - CH.z) < 1.6 && Math.abs(me.y - 0.9 - f2) < 1.2) {
       won = true;
@@ -671,5 +680,5 @@ export async function buildCrag(world, game) {
   const from = q.get('from')?.split(',').map(Number);
   if (from?.length === 3 && from.every(Number.isFinite)) return { start: { x: from[0], y: from[1], z: from[2] }, yaw: Number(q.get('yaw') ?? 0), pitch: 0, intro: 'The crag.' };
   if (moor.start) return { start: moor.start, yaw: moor.yaw, pitch: moor.pitch, intro: `Land ahead: an island of ${bloom ? 'cherry trees in blossom' : 'pine forest'}, and standing up out of it, a crag with a fort on top.` };
-  return { start: { x: J.x, y: J.top, z: J.z0 + 6 }, yaw: 0, pitch: 0.05, intro: `The crag: a goblin fort on a cliff, over ${bloom ? 'a forest of cherry blossom' : 'a pine forest'}. Your ship is at the jetty behind you.` };
+  return { start: { x: J.x, y: J.top, z: J.z0 + 6 }, yaw: 0, pitch: 0.05, intro: `The crag: a kobold fort on a cliff, over ${bloom ? 'a forest of cherry blossom' : 'a pine forest'}. Your ship is at the jetty behind you.` };
 }

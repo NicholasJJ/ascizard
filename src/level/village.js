@@ -406,7 +406,7 @@ export function buildVillage(world, game) {
   }
 
   let da = 2.2;
-  world.addConvex({
+  model.flap(world.addConvex({
     name: 'the dragon',
     position: [0, 150, -150],
     pieces: model.dragon(),
@@ -420,7 +420,7 @@ export function buildVillage(world, game) {
       ent.body.setRotation(yawQuat(Math.atan2(-Math.sin(da) * 190, Math.cos(da) * 150)), false); // nose along its path
       w._syncOne(ent);
     },
-  });
+  }));
 
   // every glyph is available here: this scene is for looking at, not for finding things
   game.glyphs.add('#');

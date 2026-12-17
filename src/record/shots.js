@@ -226,7 +226,7 @@ export const SHOTS = {
     },
   },
 
-  /** The crag, coming in by sea: ashore, into the forest, a watchtower brought down, and up the cliff by the goblins' own lift. */
+  /** The crag, coming in by sea: ashore, into the forest, a watchtower brought down, and up the cliff by the kobolds' own lift. */
   'crag-arrival': {
     query: 'scene=crag&via=ship',
     async run(cam, game) {
