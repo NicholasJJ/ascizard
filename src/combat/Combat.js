@@ -143,7 +143,8 @@ export class Combat {
       body.applyTorqueImpulse({ x: (Math.random() - 0.5) * m * 1.5, y: 0, z: (Math.random() - 0.5) * m * 1.5 }, true);
     }
     this.retint(ent);
-    this.game.say(`The ${c.kind} dies.`, 4);
+    const t = body.translation(), me = this.game.player.position;
+    if (Math.hypot(t.x - me.x, t.y - me.y, t.z - me.z) < 35) this.game.say(`The ${c.kind} dies.`, 4); // (a long way off, it is no news)
   }
 
   /**

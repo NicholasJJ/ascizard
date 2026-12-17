@@ -5,7 +5,8 @@
 // still attached. Each kind says what losing a part does to it.
 import * as THREE from 'three';
 import { boxPoints, ellipsoidPoints, rotatePoints, offsetPoints as at } from '../world/shapes.js';
-import { QUERY_SOLID } from '../world/World.js';
+import { QUERY_SOLID, GROUP, groups } from '../world/World.js';
+import { COLOR } from '../config.js';
 import { addLegs } from './legs.js';
 import { cling, crawl, fall, letGo } from './climb.js';
 
@@ -91,6 +92,41 @@ export const GOBLIN = {
     const what = { legL: 'leg', legR: 'leg', armL: 'arm', armR: 'sword arm', head: 'head', sword: 'sword', torso: 'half' }[p] ?? 'piece';
     return p === 'sword' ? "goblin's sword" : `severed goblin ${what}`;
   },
+};
+
+
+/**
+ * A goblin with a bow, at a post it doesn't leave (the top of a tower, a wall):
+ * it sees a long way, and shoots instead of closing in. Knock its post out from
+ * under it and it comes down with it.
+ */
+function archerModel() {
+  const body = goblinModel().filter((p) => p.part !== 'sword' && p.part !== 'armR');
+  const bow = [];
+  for (let i = 0; i < 6; i++) { // a bow, held out in front: a curve of short staves
+    const a0 = -0.9 + (i * 1.8) / 6, a1 = -0.9 + ((i + 1) * 1.8) / 6;
+    const p0 = [0.22, 0.98 + Math.sin(a0) * 0.5, 0.42 + Math.cos(a0) * 0.12 - 0.12], p1 = [0.22, 0.98 + Math.sin(a1) * 0.5, 0.42 + Math.cos(a1) * 0.12 - 0.12];
+    bow.push(part('bow', beam(p0, p1, 0.035, 0.01)));
+  }
+  return [...body, part('armR', at(rotatePoints(boxPoints(0.1, 0.55, 0.11, 0, -0.275, 0), 'x', -1.4), 0.26, 0.95, 0)), ...bow];
+}
+
+export const ARCHER = {
+  ...GOBLIN,
+  kind: 'goblin archer',
+  model: archerModel,
+  partTough: { head: 2, bow: 3 },
+  sight: 30,
+  fov: 2.6,
+  shouts: ['Up there! No - down there!', 'Intruder!', 'In the trees!'],
+  ranged: { every: 2.4, speed: 30, damage: 3, text: 'An arrow finds you!' },
+  limbs: { head: { vital: true }, legL: { bonus: 5 }, legR: { bonus: 5 }, armL: { bonus: 4 }, armR: { bonus: 4 } },
+  adapt(c) {
+    const msg = GOBLIN.adapt.call(this, c);
+    if (c.limbs.armR.lost && c.ranged !== false) { c.ranged = false; return 'Its drawing arm falls away. It has nothing to shoot with now.'; }
+    return msg;
+  },
+  chunkName(chunk) { return mainPart(chunk) === 'bow' ? "goblin's bow" : GOBLIN.chunkName(chunk); },
 };
 
 // ---- spiders ---------------------------------------------------------------------
@@ -377,7 +413,7 @@ function perceive(ent, c, world, t, dx, dz, dist, dy) {
     gain += SEE_EVERY / ((0.35 + 1.9 * far) * (player.sneaking ? 1.8 : 1));
   }
   const loud = player.noise * def.hearing; // how far your footsteps carry to these ears
-  if (dist < loud) {
+  if (dist < loud && Math.abs(dy) < 3) { // (not through a floor)
     // footsteps: at once it knows something is there, and the nearer they are the sooner it knows what
     c.aware = Math.max(c.aware, SUSPICIOUS + 0.1);
     gain += SEE_EVERY * 2 * (1 - dist / loud);
@@ -420,6 +456,12 @@ function think(ent, dt, world) {
       return;
     }
   }
+
+  // a long fall hurts when it ends (off a tower that has gone out from under it, say)
+  const vy = body.linvel().y;
+  if (c.fallV < -13 && vy > c.fallV * 0.4) game.combat.damage(ent, (-c.fallV - 12) * 14, 'blow'); // (off a wall it is hurt; off a tower, dead)
+  c.fallV = vy;
+  if (c.dead) return;
 
   if (c.leap) {
     // in mid-air: nothing to be done about it until it lands
@@ -518,6 +560,43 @@ function idle(c, game, t, dt, out) {
   }
 }
 
+
+/** One with a bow: stays where it is, turns to you, and looses an arrow every so often while it can see you. */
+function shoot(ent, c, game, t, dx, dz, dist, dt, out) {
+  const r = c.def.ranged;
+  c.lostT = c.sees ? 0 : c.lostT + dt;
+  if (c.lostT > FORGET * 2) { c.awake = false; c.aware = 0.3; c.look = null; c.goal = null; return; }
+  out.face = Math.atan2(dx, dz);
+  out.turn = 3;
+  c.reload = (c.reload ?? 1.2) - dt;
+  if (!c.sees || c.reload > 0 || dist > c.def.sight * 1.6) return;
+  c.reload = r.every * (0.8 + Math.random() * 0.4);
+  const from = { x: t.x + Math.sin(c.yaw) * 0.5, y: t.y + 1.05, z: t.z + Math.cos(c.yaw) * 0.5 };
+  const e = game.player.eye, tx = e.x - from.x, ty = e.y - 0.4 - from.y, tz = e.z - from.z, flat = Math.hypot(tx, tz);
+  const g = 9.81 * 0.3, time = flat / r.speed;
+  const aim = (ty + 0.5 * g * time * time) / Math.max(0.1, flat); // lobbed a little, to come down where you are
+  const n = Math.hypot(1, aim), wob = (Math.random() - 0.5) * 0.05;
+  const dir = { x: (tx / flat + wob) / n, y: aim / n, z: (tz / flat - wob) / n };
+  game.world.addBall({
+    name: 'arrow', radius: 0.12, visualScale: 1.4, glyph: '-', color: COLOR.DANGER,
+    position: { x: from.x + dir.x * 0.4, y: from.y + dir.y * 0.4, z: from.z + dir.z * 0.4 },
+    linvel: { x: dir.x * r.speed, y: dir.y * r.speed, z: dir.z * r.speed },
+    gravityScale: 0.3, ccd: true, life: 4, pushable: false,
+    groups: groups(GROUP.PROJECTILE, GROUP.WORLD),
+    update(arrow, dt2, world) {
+      const p = arrow.body.translation(), eye = world.game.player.eye;
+      if (Math.hypot(p.x - eye.x, p.y - (eye.y - 0.5), p.z - eye.z) < 0.75) {
+        world.game.combat.hurtPlayer(r.damage, r.text);
+        arrow.update = null;
+        world.dead.push(arrow);
+        return;
+      }
+      const v = arrow.body.linvel();
+      if (Math.hypot(v.x, v.y, v.z) < 8) arrow.life = Math.min(arrow.life, 0.6); // it has struck something
+    },
+  });
+}
+
 /**
  * Hunting. It doesn't crowd you: it holds off at its standoff distance, circling
  * a little, and every so often commits to a lunge - a warning, a dash in a
@@ -526,6 +605,7 @@ function idle(c, game, t, dt, out) {
 function fight(ent, c, game, t, dx, dz, dist, dy, dt, out) {
   const a = c.attack;
   const def = c.def;
+  if (def.ranged && c.ranged !== false) return shoot(ent, c, game, t, dx, dz, dist, dt, out);
   const toPlayer = Math.atan2(dx, dz);
   const reachable = dist < a.reach && Math.abs(dy) < 1.6;
 

@@ -17,6 +17,7 @@ export const FLAG = {
   INK: 256, // the sea and the sky: its shader draws its own marks, which become the characters most like them (see ascii/ink.js)
   TONE: 512, // the sides of it away from the sun are hatched in
   INDOORS: 1024, // the sun has nothing to do with it
+  RIMS: 2048, // with FLAT: no creases inside it, but where one part of it stands out in front of another (a pine's tiers), that edge is drawn
 };
 
 /**
@@ -171,7 +172,7 @@ export class World {
       fragmentShader: WEB_FRAG,
       side: THREE.DoubleSide,
     } : {
-      uniforms: { uId: { value: id }, uFlat: { value: ent.flags & FLAG.FLAT && !(ent.flags & FLAG.TONE) ? 1 : 0 }, uFade: { value: ent.fade ?? 1e9 } },
+      uniforms: { uId: { value: id }, uFlat: { value: ent.flags & FLAG.FLAT && !(ent.flags & (FLAG.TONE | FLAG.RIMS)) ? 1 : 0 }, uFade: { value: ent.fade ?? 1e9 } },
       vertexShader: VERT,
       fragmentShader: FRAG,
     });

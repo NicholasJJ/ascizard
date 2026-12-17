@@ -19,6 +19,7 @@ import { buildEscape } from './level/escape.js';
 import { buildBeach } from './level/beach.js';
 import { buildShip } from './level/ship.js';
 import { buildDeep } from './level/deep.js';
+import { buildCrag } from './level/crag.js';
 import { arrive, holdOver, remember } from './level/voyage.js';
 import { Home } from './page/Home.js';
 
@@ -27,9 +28,9 @@ import { Home } from './page/Home.js';
 // skipping ahead). ?scene=dungeon: the old crawl to try combat in.
 // ?scene=village: the visual test scene, with people to talk to. ?scene=demo:
 // the spell sandbox. ?scene=ship: your ship on the open sea, with the chart to choose an island from.
-// ?scene=beach: one of them (add &via=ship to come in by sea, as from the chart).
+// ?scene=crag: the goblin fort on its cliff. ?scene=beach: one of them (add &via=ship to come in by sea, as from the chart).
 // N in walk mode steps through them.
-const SCENES = { escape: buildEscape, dungeon: buildDungeon, village: buildVillage, beach: buildBeach, ship: buildShip, deep: buildDeep, demo: buildDemo };
+const SCENES = { escape: buildEscape, dungeon: buildDungeon, village: buildVillage, beach: buildBeach, ship: buildShip, crag: buildCrag, deep: buildDeep, demo: buildDemo };
 // ?scene=sketch&name=NAME: walk round a level drawn in /editor.html (not one of the scenes N steps through).
 const SKETCH = async (world, game) => (await import('./level/sketch.js')).loadSketch(world, game);
 

@@ -410,6 +410,14 @@ export function berth(world, game, o) {
     }
   };
 
+  /** Away from here, for somewhere (a chart id, or '' for the open sea): the plank comes in, and out she goes. */
+  const castOff = (id) => {
+    if (phase !== 'moored') return false;
+    bound = id; phase = 'out'; sailed = 0; speed = 0;
+    stow();
+    vessel.sails(true);
+    return true;
+  };
   const table = chartTable(game, vessel, {
     here,
     choose(id) {
@@ -418,12 +426,11 @@ export function berth(world, game, o) {
       if (!dest) return;
       if (here === PRISON) setOut();
       if (game.player && !vessel.holds()) { game.say('She will not sail without you. Get aboard first.', 4); return; }
-      bound = id; phase = 'out'; sailed = 0; speed = 0;
-      stow();
-      vessel.sails(true);
+      castOff(id);
       game.say(`You plot a course for ${dest.name}. The plank comes in, the sails drop and fill, and she stands out to sea.`, 7);
     },
   });
+  vessel.castOff = castOff;
 
   rig.deck.update = (ent, dt) => { drive(dt); table.update(dt); };
   vessel.phase = () => phase; // 'in', 'moored', 'out' or 'gone'

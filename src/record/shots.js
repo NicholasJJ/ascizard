@@ -1,6 +1,7 @@
 // The shots director.js can film: where each starts (`query`), and what the
 // player does in it (`run`, given the camera and the game). Each is a little
 // tour, played the way a person would play it, for looking at how a place reads.
+import { TOP, LEDGE } from '../level/crag.js';
 const find = (game, test) => [...game.world.entities.values()].find(test);
 const at = (ent, lift = 0) => () => { if (!ent || ent.removed) return null; const t = ent.body.translation(); return { x: t.x, y: t.y + lift, z: t.z }; };
 
@@ -47,6 +48,45 @@ const island = (name) => ({
       cam.face(at(prize, 0.5), 1);
       await cam.wait(3);
     }
+  },
+});
+
+
+// ---- the crag ---------------------------------------------------------------------------------
+const ground = (game) => [...game.world.entities.values()].find((e) => e.kind === 'terrain');
+const named = (game, name) => [...game.world.entities.values()].filter((e) => e.name === name);
+/** For filming only: nobody is at the keys to dodge, so whoever is filmed can take a beating. */
+const tough = (game) => { game.combat.hp = game.combat.maxHp = 600; };
+/** Walk a line of points, [x, z] each (run: at a sprint). */
+async function along(cam, points, o = {}) { for (const [x, z] of points) { cam.aim = o.look ?? null; await cam.go(x, z, { r: 1.2, most: 20, ...o }); } }
+/** From the strongroom at the top of the keep, down through it and out of its door. */
+async function downTheKeep(cam) {
+  await along(cam, [[-13.2, -122.4], [-13.2, -133.4], [-26.5, -131], [-28.8, -127.8], [-28.8, -116.6], [-21, -116.6], [-21, -110]], { r: 0.6, run: true });
+}
+/** From the keep's door, out of the gate (thrown open), down the road and through the forest to the ship. */
+async function toTheShip(cam, game) {
+  await along(cam, [[0, -118], [26, -126], [36, -126], [46, -134], [66, -141], [82, -134], [85, -112], [86, -90], [87, -74], [88, -44], [84, -18], [64, -8], [40, 10], [16, 36], [-4, 66], [-22, 96], [-30, 118], [-30, 140.6]], { run: true });
+  const v = game.vessel;
+  const p = v.toWorld({ x: v.berth.side * 2.4, y: 0, z: 0.7 });
+  await cam.go(p.x, p.z, { r: 0.8, most: 8 });
+}
+/** Aboard, and away: looking back at the island as she goes. */
+async function lookBack(cam, game, secs = 22) {
+  cam.face({ x: -10, y: TOP + 6, z: -110 }, 0.8);
+  await cam.until(() => cam.left, secs);
+}
+const finaleShot = (kind) => ({
+  query: `scene=crag&finale=${kind}&from=-21,${TOP + 14.1},-123.4`,
+  async run(cam, game) {
+    tough(game);
+    cam.face({ x: -21, y: TOP + 14.6, z: -128 }, 2);
+    await cam.wait(1.5);
+    await cam.go(-21, -126.8, { r: 0.3, most: 4 });
+    await cam.wait(4);
+    cam.aim = null;
+    await downTheKeep(cam);
+    await toTheShip(cam, game);
+    await lookBack(cam, game);
   },
 });
 
@@ -183,6 +223,124 @@ export const SHOTS = {
       await cam.go(4, 4, { r: 1, most: 12 });
       cam.look(-10, 2, 0.4);
       await cam.wait(3);
+    },
+  },
+
+  /** The crag, coming in by sea: ashore, into the forest, a watchtower brought down, and up the cliff by the goblins' own lift. */
+  'crag-arrival': {
+    query: 'scene=crag&via=ship',
+    async run(cam, game) {
+      tough(game);
+      await comeIn(cam, game, { x: -10, y: TOP + 6, z: -110 });
+      await ashore(cam, game);
+      cam.look(10, 12, 0.4);
+      await cam.wait(3);
+      cam.press('KeyC'); // (crouched, from here on)
+      await along(cam, [[-30, 118], [-22, 96], [-6, 66], [6, 48], [14, 38]]);
+      // the watchtower over the path: cut through its legs
+      const T = ground(game), tower = named(game, 'a watchtower')[0], tp = tower.body.translation();
+      cam.face({ x: tp.x, y: T.heightAt(tp.x, tp.z) + 11, z: tp.z }, 0.8);
+      await cam.wait(2.5);
+      await cam.cut(tower, () => ({ x: tp.x, y: T.heightAt(tp.x, tp.z) + 9.2, z: tp.z }), { row: true, wide: 10, settle: 1 }); // (just under its platform: there is only sky behind)
+      cam.face({ x: tp.x, y: T.heightAt(tp.x, tp.z) + 6, z: tp.z }, 0.8);
+      await cam.wait(4);
+      // on through the trees, to the foot of the cliff and the hoist
+      cam.aim = null;
+      await along(cam, [[-4, 22], [-4, 0], [0, -30], [1, -54]]);
+      cam.face({ x: 1, y: TOP - 10, z: -70 }, 0.5);
+      await cam.wait(3.5);
+      cam.aim = null;
+      await cam.go(1, -68.2, { r: 0.3, most: 10 });
+      const tie = named(game, 'the tie-down rope')[0];
+      await cam.cut(tie, () => { const t = tie.body.translation(); return { x: t.x, y: t.y, z: t.z }; }, { settle: 1.2, wide: 1 });
+      // up she goes: look out over the forest on the way
+      cam.look(170, -8, 0.35);
+      await cam.wait(9);
+      cam.look(170, -22, 0.3); // (down, at how far it is now)
+      await cam.wait(9.5);
+      cam.aim = null;
+      await along(cam, [[1, -73.5], [1, -77.1], [2.6, -77.1]], { r: 0.4 });
+      cam.look(-20, -10, 0.5);
+      await cam.wait(4);
+      cam.look(-60, -4, 0.4);
+      await cam.wait(3);
+    },
+  },
+
+  /** The other way in: the fallen rock up to the ledge, the drain, the cellar, and up through the keep to the strongroom. */
+  'crag-keep': {
+    query: 'scene=crag&finale=none&from=-16,11,-58',
+    async run(cam, game) {
+      tough(game);
+      cam.look(-60, 18, 0.5);
+      await cam.wait(3);
+      cam.press('KeyC');
+      await along(cam, [[-30, -58], [-60, -57], [-80, -56], [-92, -56], [-93, -62], [-80, -68], [-50, -68.5], [-26, -68.5], [-26, -72]]); // (along the top of the fallen rock)
+      const grate = named(game, 'a rusted grate')[0];
+      await cam.cut(grate, () => ({ x: -26, y: LEDGE + 0.2, z: -74 }), { row: true, wide: 52, settle: 1 });
+      await cam.wait(1.5);
+      cam.aim = null;
+      await along(cam, [[-26, -78], [-26, -112], [-20, -118]]);
+      cam.look(170, 6, 0.6);
+      await cam.wait(2.5);
+      cam.aim = null;
+      // up the stairwell, to and fro, and out into the hall
+      await along(cam, [[-14.5, -123], [-14.5, -133.6], [-17.5, -133.6], [-17.5, -122.4], [-14.5, -122.4], [-14.5, -133.6], [-17.5, -133.6], [-17.5, -122.4]], { r: 0.5 });
+      await along(cam, [[-18.4, -120], [-21, -119.4], [-27, -119], [-27, -117.2], [-28.8, -116.6], [-28.8, -127.6], [-26, -131], [-13.2, -133.6], [-13.2, -122.6]], { r: 0.6 });
+      cam.face({ x: -21, y: TOP + 14.8, z: -128 }, 0.6);
+      await cam.wait(3);
+      await cam.go(-21, -126.8, { r: 0.3, most: 6 });
+      await cam.wait(5);
+    },
+  },
+
+  /** The crag's meadow in the wind, and in under the cherries. */
+  'crag-bloom': {
+    query: 'scene=crag&finale=none&from=-26,9,104',
+    async run(cam, game) {
+      tough(game);
+      cam.look(0, 6, 0.5);
+      await cam.wait(7);
+      cam.look(-40, 2, 0.4); // (downwind: the gusts going away over the grass)
+      await cam.wait(5);
+      cam.look(0, 6, 0.4);
+      await cam.wait(2);
+      cam.press('KeyC');
+      await along(cam, [[-14, 96], [-4, 84], [-2, 70], [2, 58], [6, 48]]);
+      cam.look(0, 30, 0.35); // (up, into the blossom)
+      await cam.wait(6);
+      cam.look(-80, 4, 0.4);
+      await cam.wait(5);
+      cam.look(0, 14, 0.4); // (and the cliff, over the trees)
+      await cam.wait(5);
+    },
+  },
+
+  /** The same, with the far-off trees as sprites from as soon as they fit (?sprites=outline). */
+  get 'crag-bloom-outline'() { return { ...this['crag-bloom'], query: this['crag-bloom'].query + '&sprites=outline' }; },
+
+  'crag-swarm': finaleShot('swarm'),
+  'crag-fuse': finaleShot('fuse'),
+  'crag-fire': finaleShot('fire'),
+  'crag-dragon': {
+    query: `scene=crag&finale=dragon&from=-21,${TOP + 14.1},-123.4`,
+    async run(cam, game) {
+      tough(game);
+      cam.face({ x: -21, y: TOP + 14.6, z: -128 }, 2);
+      await cam.wait(1.5);
+      await cam.go(-21, -126.8, { r: 0.3, most: 4 });
+      await cam.wait(3);
+      cam.aim = null;
+      await downTheKeep(cam);
+      // out in the courtyard: watch it come
+      const wyrm = named(game, 'the dragon')[0], it = () => { const t = wyrm.body.translation(); return { x: t.x, y: t.y, z: t.z }; };
+      await cam.go(-8, -100, { r: 1, most: 6 });
+      cam.face(it, 2.2);
+      await cam.wait(14);
+      cam.aim = null;
+      await toTheShip(cam, game);
+      cam.face(it, 1.2);
+      await cam.until(() => cam.left, 22);
     },
   },
 

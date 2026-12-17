@@ -11,7 +11,8 @@
     "art:kraken": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b -P art/kraken.py",
     "art:deep": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b -P art/deep.py",
     "art:export": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b art/escape.blend -P art/export.py",
-    "record": "sh tools/record.sh"
+    "record": "sh tools/record.sh",
+    "art:crag": "${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender} -b -P art/crag.py"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",

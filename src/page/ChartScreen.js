@@ -10,6 +10,7 @@ import { CHART, PRISON, MOUNTAIN, CHART_SPAN, chartPos, met, prizes } from '../l
 
 const L = 3, R = COLS - 4, T = 1, B = VIEW_ROWS - 2; // the edges of the sheet
 const ART = {
+  'the-crag': [' n#n ', '*|_|*', '*o*o*'],
   'quiet-shore': ['  !  ', ' _|_ ', '/_#_\\'],
   'the-standing-keep': [' n_n ', ' |#| ', '/___\\'],
   'the-counting-house': ['  _  ', ' /$\\ ', '/___\\'],

@@ -29,6 +29,8 @@ const GROUND_SLACK = 1.25; // see _owns()
 const DOT_SPACING = 2; // metres between ground dots
 const DOT_RANGE = 34;
 const BREAK_TOLERANCE = 0.2; // how far a depth may stray from where the neighbouring surface predicts it
+const RIM_FOLD = 1.4; // squared xy-normal difference that counts as a rim's fold (~70 deg)
+const RIM_TOLERANCE = 0.015; // ...for one part of a thing in front of another part of it (FLAG.RIMS): tiers a metre apart, some tens of metres off
 const STEEP = 0.55; // terrain whose normal points less than this far up is "cliff"
 const HATCH_SPACING = 3; // metres between cliff hatch marks up close; doubles with distance
 const HATCH_NEAR = 45;
@@ -437,7 +439,12 @@ export class AsciiView {
     }
     if (a === 0) return false;
     const f = flags[a];
-    if (f & FLAG.FLAT) return false;
+    if (f & FLAG.FLAT) {
+      if (!(f & FLAG.RIMS)) return false;
+      // a rim: a fold far sharper than any between its sides (a tier's side meeting its underside), or one part of it out in front of another
+      const dx = buf[o + 1] - buf[o2 + 1], dy = buf[o + 2] - buf[o2 + 2];
+      return dx * dx + dy * dy > RIM_FOLD || this._break(o, o2, RIM_TOLERANCE);
+    }
     if (f & FLAG.TERRAIN) {
       // landscape has no creases; instead the boundary of its steep parts is drawn
       if (this._steep(o) !== this._steep(o2)) return true;
@@ -475,7 +482,7 @@ export class AsciiView {
    * between them (a ridge line, a wall seen past its own corner). Comparing
    * raw depths can't tell this from ground seen at a grazing angle.
    */
-  _break(o, o2) {
+  _break(o, o2, tolerance = BREAK_TOLERANCE) {
     const buf = this.buf;
     const da = buf[o + 3], db = buf[o2 + 3];
     if (Math.abs(da - db) < 0.02 * Math.min(da, db) + 0.02) return false;
@@ -488,10 +495,10 @@ export class AsciiView {
     const nbx = buf[o2 + 1], nby = buf[o2 + 2], nbz = Math.sqrt(Math.max(0, 1 - nbx * nbx - nby * nby));
     // where a's plane says b should be
     const aa = nax * rax + nay * ray - naz, ab = nax * rbx + nay * rby - naz;
-    if (ab < -1e-5 && Math.abs((da * aa) / ab - db) < BREAK_TOLERANCE * db) return false;
+    if (ab < -1e-5 && Math.abs((da * aa) / ab - db) < tolerance * db) return false;
     // where b's plane says a should be
     const bb = nbx * rbx + nby * rby - nbz, ba = nbx * rax + nby * ray - nbz;
-    if (ba < -1e-5 && Math.abs((db * bb) / ba - da) < BREAK_TOLERANCE * da) return false;
+    if (ba < -1e-5 && Math.abs((db * bb) / ba - da) < tolerance * da) return false;
     return true;
   }
 
