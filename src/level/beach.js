@@ -3,14 +3,18 @@
 //
 //   ?scene=beach        &sun=az,up to move the sun (degrees: east of north, and over the horizon)
 //                      &from=x,z,yaw,pitch
+//                      &via=ship: come in by sea, aboard your ship (level/aboard.js)
 //
 // North (-z) is out to sea. The shore curves away to the west, round a bay, to a
 // headland with a castle on it; a lighthouse stands on the last of the rocks.
+// The keeper's jetty runs out from the beach, and your ship lies at the end of it.
 import { FLAG } from '../world/World.js';
-import { rockPoints, ellipsoidPoints, fbm, smoothstep, mulberry32 } from '../world/shapes.js';
+import { boxPoints, rockPoints, ellipsoidPoints, fbm, smoothstep, mulberry32 } from '../world/shapes.js';
 import { addSea } from '../world/sea.js';
-import { CLEAN, SAIL, brigParts, fleet, inkLight, paddling, sunAt, yawQuat } from './coast.js';
-import { prompt, toShip } from './voyage.js';
+import { CLEAN, SAIL, farOff, fleet, inkLight, paddling, sunAt, yawQuat } from './coast.js';
+import { CASTLE, LIGHTHOUSE } from './landmarks.js';
+import { CHART, travelled } from './voyage.js';
+import { atJetty, berth } from './aboard.js';
 import { WOOD, STONE } from './props.js';
 import { COLOR } from '../config.js';
 import { barrel, bird, cloud } from './models.js';
@@ -18,6 +22,7 @@ import { fishingBoat, rowingBoat, lighthouse, cottage, castle, palm, chest, tuss
 
 const SIZE = 640, SEGMENTS = 256;
 const HEAD = { x: -84, z: -124 }, LIGHT = { x: -22, z: -92 };
+const JETTY = { x: 14, z0: -5.5, z1: -26, w: 2.6, top: 0.55 }; // runs out to sea (north), its planks this high
 const RAD = Math.PI / 180;
 
 /** How far north the waterline is at each x. */
@@ -56,6 +61,10 @@ export function buildBeach(world, game) {
   far('the lighthouse', LIGHT.x, LIGHT.z, light.bands, { y: 5.6, flags: FLAG.FLAT, fill: '#', color: COLOR.DANGER });
   far('the lighthouse', LIGHT.x, LIGHT.z, light.top, { y: 5.6 });
   far('the keeper\'s cottage', LIGHT.x - 10, LIGHT.z - 3, cottage(), { y: 4.2, rotation: yawQuat(0.3) });
+  // from far out, little drawings (landmarks.js)
+  const named = (n) => [...world.entities.values()].filter((e) => n.includes(e.name));
+  farOff(world, 'the castle', named(['the castle']), CASTLE, { above: 0 });
+  farOff(world, 'the lighthouse', named(['the lighthouse', 'the keeper\'s cottage']), LIGHTHOUSE, { above: 0 });
   for (const [x, z, s] of [[-8, -90, 2], [-5, -93, 1.1], [30, -17, 1.2], [35, -20, 2], [28, -22, 0.7]]) {
     far('rock', x, z, [rockPoints(rng, s * 1.5, s * 1.3, s * 1.2, 14)], { y: -0.6 });
   }
@@ -63,9 +72,16 @@ export function buildBeach(world, game) {
   // ---- afloat --------------------------------------------------------------------------------
   const afloat = fleet(world, sea);
   const boat = fishingBoat();
-  afloat('your ship', 28, -44, 1.5, brigParts());
-  afloat('a fishing boat', 0.5, -33, -1.25, [[boat.hull, {}], [boat.sails, SAIL]], { roll: 0.08, scale: 0.5 });
+  afloat('a fishing boat', -34, -40, -1.25, [[boat.hull, {}], [boat.sails, SAIL]], { roll: 0.08, scale: 0.5 });
   afloat('a fishing boat', 8, -190, 1.5, [[boat.hull.concat(boat.sails), { icons: [['/|']], iconCull: 0.2 }]], { roll: 0.08, scale: 0.5 });
+
+  // ---- the jetty, and your ship at the end of it ----------------------------------------------
+  const J = JETTY, len = J.z0 - J.z1;
+  world.addConvex({ name: 'the jetty', position: [J.x, J.top - 0.12, (J.z0 + J.z1) / 2], pieces: [boxPoints(J.w, 0.24, len, 0, 0, 0)], ...WOOD, flags: CLEAN, hatch: '=', sliceable: false, backdrop: true });
+  const posts = [];
+  for (let z = J.z0 - 2; z >= J.z1 - 0.2; z -= 4) for (const x of [-1, 1]) posts.push(boxPoints(0.24, 6, 0.24, x * (J.w / 2 - 0.1), -3, z - (J.z0 + J.z1) / 2));
+  world.addConvex({ name: 'jetty post', position: [J.x, J.top - 0.24, (J.z0 + J.z1) / 2], pieces: posts, ...WOOD, flags: CLEAN });
+  const moor = berth(world, game, { sea, berth: atJetty({ x: J.x, z: J.z1 }, [0, -1], J.top), here: CHART.find((c) => c.id === 'quiet-shore'), arrive: 'She comes alongside the keeper\'s jetty, and the plank goes down. Nobody comes to take a rope.' });
 
   // ---- on the sand ------------------------------------------------------------------------------
   const stand = (name, x, z, pieces, o = {}) => world.addConvex({ name, position: [x, H(x, z) + (o.lift ?? -0.05), z], pieces, ...o });
@@ -102,17 +118,14 @@ export function buildBeach(world, game) {
     });
   }
 
-  terrain.update = paddling(game, (x, z) => -H(x, z));
+  // you can paddle, but not walk off along the bottom (standing on something, the jetty or the ship, you aren't paddling)
+  terrain.update = paddling(game, (x, z, y) => (y > 0.3 ? -1 : -H(x, z)));
 
-  // the rowing boat is the way back to the ship
-  const near = () => Math.hypot(game.player.position.x + 6, game.player.position.z - 0.6) < 3.5;
-  game.use = () => { if (near()) toShip(game, 'quiet-shore'); };
-  game.drawn.push((screen) => { if (game.mode === 'walk' && !game.wave && near()) prompt(screen, 'F: row back to the ship'); });
-
+  if (moor.start) return { start: moor.start, yaw: moor.yaw, pitch: moor.pitch, intro: 'Land ahead: a low shore, and a lighthouse.' };
   // &from=x,z,yaw,pitch (degrees) to look from somewhere else
   const [fx, fz, yaw, pitch] = (q.get('from') ?? '0,14,0,-5.7').split(',').map(Number);
   return {
     start: { x: fx, y: Math.max(0.1, H(fx, fz)) + 0.05, z: fz }, yaw: (yaw ?? 0) * RAD, pitch: (pitch ?? 0) * RAD,
-    intro: 'A beach, at the end of the day.',
+    intro: travelled() ? 'The quiet shore.' : 'A beach, at the end of the day.',
   };
 }

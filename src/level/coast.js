@@ -1,6 +1,7 @@
 // Things any place by the sea needs: light, boats that ride the swell, and
 // somewhere to stop you walking off along the bottom.
-import { FLAG } from '../world/World.js';
+import * as THREE from 'three';
+import { FLAG, makeIcons } from '../world/World.js';
 import { mulberry32 } from '../world/shapes.js';
 import { WOOD } from './props.js';
 import { brig } from './seaside.js';
@@ -18,12 +19,47 @@ export function sunAt(bearing, up) {
   return [Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e)];
 }
 
-/** Draw in ink by the light of that sea's sun: shade and shadow as hatching. `span`: how far off shadows are drawn. */
+/**
+ * Draw in ink by the light of that sea's sun. Plain outlines: no cast shadows
+ * and no hatching on the sides away from the sun. Both were tried, and the
+ * fields of `:` they made read less like ASCII art (and the shadows clipped
+ * through things); H puts them back, to compare. `span`: how far off shadows
+ * would be worked out.
+ */
 export function inkLight(game, sea, span = 45) {
   const { view } = game;
   view.aimSun(sea.sun, span);
-  view.shadows = view.hatched = view.inked = true;
+  view.hatched = view.inked = true;
+  view.shadows = view.toned = false;
 }
+
+/**
+ * From far off, a group of things is drawn as one icon: an island's buildings
+ * seen from the sea are smaller than a cell, and their outlines would only be a
+ * muddle. Once they are bigger on screen than the icon they are themselves
+ * again. `members`: the entities it stands for (made already); `icons`: largest
+ * first, as for any icon. Returns the entity the icon belongs to (it has no
+ * shape of its own), or null if there was nothing to stand for.
+ */
+export function farOff(world, name, members, icons, { cull = 0.12, above = -Infinity, measure = members } = {}) {
+  members = members.filter((e) => e && !e.removed && e.kind !== 'terrain');
+  if (!members.length) return null;
+  const box = new THREE.Box3(); // (`measure`: those of them to take its size from, if not all)
+  for (const e of measure) { if (!e || e.removed) continue; e.group.updateMatrixWorld(true); box.union(new THREE.Box3().setFromObject(e.group)); }
+  box.min.y = Math.max(box.min.y, above); // (what is under the water doesn't count towards how big it looks)
+  const empty = new THREE.BufferGeometry();
+  empty.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+  const ent = world.addMesh({ name, geometry: empty, collide: false, backdrop: true, noShadow: true, noMirror: true });
+  ent.box = box; // (it stands at the origin, unturned: the world's box is its own)
+  ent.icons = makeIcons(icons);
+  ent.iconCull = cull;
+  ent.iconFront = ent.iconSolid = true;
+  for (const e of members) e.hideWith = ent;
+  return ent;
+}
+
+/** The entities made since `id` (a world.nextId taken before they were). */
+export const madeSince = (world, id) => [...world.entities.values()].filter((e) => e.id >= id);
 
 /**
  * Returns afloat(name, x, z, yaw, parts, { roll, sail, scale }): something

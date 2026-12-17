@@ -447,7 +447,9 @@ export class Home {
         if (e.key === 'Escape' || (this.panel === 'map' && e.code === 'KeyM')) this.close();
         else if (this.slide || this.panel !== 'cave' || !this.screen.key(e)) return;
         e.preventDefault();
-      } else if (game.mode === 'walk' && e.code === 'KeyF') {
+      } else if (game.menu) {
+        // (the chart is up: it has the keyboard)
+      } else if (game.mode === 'walk' && e.code === 'KeyF' && !game.usable?.()) {
         this.open('cave');
       } else if (game.mode === 'walk' && e.code === 'KeyM') {
         this.open('map');

@@ -19,10 +19,10 @@
 //                  round the den
 //   the den        a giant spider, asleep. It can be crept past, burnt, or have
 //                  the roof dropped on it
-//   the way out    a cave mouth high on a mountainside, the whole country below,
-//                  a dragon going home (see overworld.js), and in the bay at the
-//                  foot of the mountain a ship with nobody aboard. Take her, and
-//                  you can go anywhere (ship.js)
+//   the way out    a cave mouth on a ledge, a dragon going over (see overworld.js),
+//                  and a path down to a cove where the goblins' ship lies at a
+//                  jetty with nobody aboard (harbour.js). Take her: the chart on
+//                  her quarterdeck has the islands on it (aboard.js)
 //
 // North is up the page and -z in the world. The world's origin is where the
 // wizard stands in the cell, east-west; the cave mouth is at z = 0.
@@ -38,9 +38,11 @@ import * as model from './models.js';
 import { spawn, GOBLIN, GIANT_SPIDER, SPIDERLING } from '../combat/creatures.js';
 import { crate, table, oilBarrel, candelabra, brazier, pickup, WOOD, STONE, SILK } from './props.js';
 import { furnishCell, wallFrame, dirtWall } from './cell.js';
-import { buildOverworld, dragonFlyover, ASHORE, WATER } from './overworld.js';
+import { dragonFlyover } from './overworld.js';
+import { buildHarbour, JETTY, WATER } from './harbour.js';
 import { inkLight, paddling } from './coast.js';
-import { prompt, setOut, toShip } from './voyage.js';
+import { PRISON } from './voyage.js';
+import { berth } from './aboard.js';
 import { loadArt } from './art.js';
 import LAYOUT from './escape.layout.json';
 import ART from './escape.art.json?url';
@@ -64,7 +66,7 @@ export async function buildEscape(world, game) {
   const rand = (a, b) => a + rng() * (b - a);
   const art = await loadArt(ART);
 
-  const { sea, H: ground } = buildOverworld(world);
+  const { sea, H: ground, dock } = buildHarbour(world);
 
   // ---- the rock -------------------------------------------------------------------------
   const floor = world.addConvex({
@@ -244,13 +246,14 @@ export async function buildEscape(world, game) {
   ]);
 
   const once = [
-    [(p) => (p.z < north - 2 && p.z > Z(27)) || p.x < X(1) + 0.9, () => game.say('Out. Voices, up the corridor to the north. C to go quietly: running is heard a long way off.', 9)],
+    [(p) => p.z > 0 && ((p.z < north - 2 && p.z > Z(27)) || p.x < X(1) + 0.9), () => game.say('Out. Voices, up the corridor to the north. C to go quietly: running is heard a long way off.', 9)],
     [(p) => p.z < Z(13) + 1 && p.z > Z(11) && p.x < X(8), () => game.say('The cut stone ends. Beyond is cave, and the smell of something that is not goblin.', 8)],
     [(p) => p.x > X(7) - 1 && p.z < Z(10) && p.z > Z(8), () => game.say('It opens out ahead. Something very large is asleep in there. It hears better than it sees.', 10)],
     [(p) => p.z < Z(2), () => game.say('Daylight.', 4)],
-    [(p) => p.z < -2, () => dragonFlyover(world, game)],
-    [(p) => p.z < -13, () => game.say('The whole country lies below you: a village, a castle on its hill, and far out on the water an island that is all one mountain. The dragon went home to it. In the bay at the foot of the slope lies a ship, with her sails set and nobody on deck.', 16)],
-    [(p) => Math.hypot(p.x - ASHORE.x, p.z - ASHORE.z) < 26, () => game.say('A rowing boat, pulled up on the shingle. Whoever left it is not coming back down this way in a hurry.', 8)],
+    [(p) => p.z < -2, () => dragonFlyover(world, game, { away: true })],
+    [(p) => p.z < -15, () => game.say('Below the ledge a path goes down between the cliffs to a cove. There is a jetty, and at the end of it a ship, with nobody on deck. Past the mouth of the cove there is nothing but the sea.', 14)],
+    [(p) => p.z < JETTY.z0 + 1 && Math.abs(p.x - JETTY.x) < 4, () => game.say('Nobody on the jetty. Nobody comes to stop you. Her plank is down.', 6)],
+    [() => moor.vessel.holds(), () => game.say('Nobody comes up on deck. Nobody shouts. She is yours, then. Behind the wheel there is a table, and a chart rolled up on it.', 10)],
   ];
   // Out of doors everything is drawn by the light of the sun on the sea; in the mountain there isn't any.
   let out = null;
@@ -260,12 +263,11 @@ export async function buildEscape(world, game) {
     if (now === out) return;
     out = now;
     if (now) inkLight(game, sea, 60);
-    else game.view.shadows = game.view.hatched = game.view.inked = false;
+    else { game.view.shadows = game.view.hatched = game.view.inked = false; game.view.toned = true; }
   }
-  const wade = paddling(game, (x, z) => (z > -100 ? -1 : WATER - ground(x, z)));
-  const atBoat = () => Math.hypot(game.player.position.x - ASHORE.x, game.player.position.z - ASHORE.z) < 7;
-  game.use = () => { if (!atBoat()) return; setOut(); toShip(game, 'escape'); };
-  game.drawn.push((screen) => { if (game.mode === 'walk' && !game.wave && game.player && atBoat()) prompt(screen, 'F: row out and take the ship'); });
+  const wade = paddling(game, (x, z, y) => (z > -40 || y > WATER + 0.3 ? -1 : WATER - ground(x, z)));
+  // the goblins' ship, at the end of the jetty: yours now
+  const moor = berth(world, game, { sea, berth: dock, here: PRISON });
 
   floor.update = (ent, dt) => {
     if (game.home?.rooted) return; // the opening is still going on in the cell: nothing out here has started

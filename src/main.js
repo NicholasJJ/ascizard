@@ -19,14 +19,15 @@ import { buildEscape } from './level/escape.js';
 import { buildBeach } from './level/beach.js';
 import { buildShip } from './level/ship.js';
 import { buildDeep } from './level/deep.js';
-import { arrive, remember } from './level/voyage.js';
+import { arrive, holdOver, remember } from './level/voyage.js';
 import { Home } from './page/Home.js';
 
 // The game starts in the escape scene: rooted in a cell, in front of a jar and
 // a barred doorway (see page/Home.js, which also lists the ?at= cheats for
 // skipping ahead). ?scene=dungeon: the old crawl to try combat in.
 // ?scene=village: the visual test scene, with people to talk to. ?scene=demo:
-// the spell sandbox. ?scene=ship: the deck of your ship, to choose an island from. ?scene=beach: one of them.
+// the spell sandbox. ?scene=ship: your ship on the open sea, with the chart to choose an island from.
+// ?scene=beach: one of them (add &via=ship to come in by sea, as from the chart).
 // N in walk mode steps through them.
 const SCENES = { escape: buildEscape, dungeon: buildDungeon, village: buildVillage, beach: buildBeach, ship: buildShip, deep: buildDeep, demo: buildDemo };
 // ?scene=sketch&name=NAME: walk round a level drawn in /editor.html (not one of the scenes N steps through).
@@ -57,12 +58,15 @@ class Game {
     this.refuse = null; // (glyph) => why it can't be written here, if it can't
     this.swim = null; // (position) => the height of the water's surface there, or null: under it you swim (player/Player.js)
     this.wave = null; // the sea coming up over the view, between one place and another (level/voyage.js)
+    this.menu = null; // something put up over the view that has the keyboard and the mouse: the ship's chart (page/ChartScreen.js)
+    this.usable = null; // () => does F do something here just now (so that nothing else takes it)
   }
 
   async init() {
     await RAPIER.init();
     this.canvas = document.getElementById('screen');
     this.screen = new AsciiScreen(this.canvas, COLS, ROWS);
+    holdOver(this.screen); // (the last scene's last look, if it went quietly, until this one is ready)
     this.world = new World(RAPIER);
     this.world.game = this;
     this.world.physics.timestep = STEP;
@@ -71,7 +75,8 @@ class Game {
     // look-and-feel options being compared; remembered between visits
     const saved = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
     if (GROUND_MODES.includes(saved('ascizard.ground'))) this.view.ground = saved('ascizard.ground');
-    // shadows always start off: tried outdoors and set aside, kept behind H for later (dungeons?)
+    // shadows always start off: tried outdoors and set aside, kept behind H for later (dungeons?). In daylight
+    // the levels turn off the hatching on the sides away from the sun too (inkLight).
     this.spells = new Spells(this);
     this.editor = new Editor(this);
     this.dialogue = new Dialogue(this);
@@ -140,7 +145,7 @@ class Game {
     }
   }
 
-  /** G: step through the ground styles. H: sun shadows on / off. */
+  /** G: step through the ground styles. H: shading (cast shadows, and hatching on the sides away from the sun) on / off. */
   cycleGround() {
     const v = this.view;
     v.ground = GROUND_MODES[(GROUND_MODES.indexOf(v.ground) + 1) % GROUND_MODES.length];
@@ -150,9 +155,9 @@ class Game {
 
   toggleShadows() {
     const v = this.view;
-    v.shadows = !v.shadows;
+    v.shadows = v.toned = !v.shadows;
     v._shadowAge = 0;
-    this.say(`Shadows ${v.shadows ? 'on' : 'off'}.`, 2.5);
+    this.say(`Shading ${v.shadows ? 'on' : 'off'}.`, 2.5);
   }
 
   lockPointer() {
@@ -168,6 +173,7 @@ class Game {
     const { canvas } = this;
     window.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey) return;
+      if (this.menu) { if (this.menu.key(e)) e.preventDefault(); return; }
       if (this.mode === 'cave') return; // looking at the cave: it has the keyboard (see page/Home.js)
       if (this.mode === 'edit') {
         if (this.editor.key(e)) e.preventDefault();
@@ -193,12 +199,14 @@ class Game {
     window.addEventListener('blur', () => this.keys.clear());
 
     canvas.addEventListener('mousedown', (e) => {
+      if (this.menu) { this.menu.mouse(this.screen.cellAt(e.clientX, e.clientY), true); e.preventDefault(); return; }
       if (this.mode === 'walk') this.lockPointer();
       else this.editor.mouseDown(this.screen.cellAt(e.clientX, e.clientY));
       e.preventDefault();
       canvas.focus();
     });
     window.addEventListener('mousemove', (e) => {
+      if (this.menu) { this.menu.mouse(this.screen.cellAt(e.clientX, e.clientY), false); return; }
       if (this.mode === 'walk') {
         if (document.pointerLockElement === canvas) this.player.look(-e.movementX * LOOK, -e.movementY * LOOK);
       } else {
@@ -210,7 +218,7 @@ class Game {
   }
 
   input() {
-    if (this.mode !== 'walk') return { forward: 0, strafe: 0, jump: false, sprint: false };
+    if (this.mode !== 'walk' || this.menu) return { forward: 0, strafe: 0, jump: false, sprint: false };
     const k = this.keys;
     return {
       forward: (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0),
@@ -231,7 +239,7 @@ class Game {
     this.time += dt;
     this.msgT -= dt;
     if (this.home?.advance(dt)) return; // the cave is the whole screen while it is open
-    if (this.mode === 'walk') {
+    if (this.mode === 'walk' && !this.menu) {
       const k = this.keys;
       const turn = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0);
       const tilt = (k.has('ArrowUp') ? 1 : 0) - (k.has('ArrowDown') ? 1 : 0);
@@ -271,6 +279,7 @@ class Game {
     this.dialogue.update(dt);
     for (const draw of this.drawn) draw(this.screen, dt);
     this.dialogue.overlay(this.screen);
+    this.menu?.overlay(this.screen, dt);
     this.wave?.overlay(this.screen, dt);
     this.drawHud();
     this.editor.overlay(this.screen, this.time);

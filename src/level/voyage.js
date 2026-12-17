@@ -1,8 +1,11 @@
 // Getting about between the ship and the islands.
 //
 // Every place is a scene of its own (a page of its own, in fact), so going from
-// one to another is leaving one page and opening the next; a curtain of waves
-// comes up over the view as you go and falls away as you arrive.
+// one to another is leaving one page and opening the next. Going by sea, that
+// happens out on the water with nothing in sight but the sea, and the next page
+// carries on from the last: the screen is held up until it is ready, and you are
+// standing where you stood on deck (level/aboard.js). Otherwise a curtain of
+// waves comes up over the view as you go and falls away as you arrive.
 import { COLS, VIEW_ROWS, COLOR } from '../config.js';
 
 /**
@@ -22,7 +25,22 @@ export const CHART = [
   { id: 'the-sunken-shrine', name: 'the sunken shrine', at: [104, 178], hear: ['shrine', 'sunken', 'dive', 'deep', 'stones'], scene: 'scene=deep', about: 'a ring of stones, and the sea very dark inside it' },
 ];
 
-const PRIZES = 'ascizard.prizes', GLYPHS = 'ascizard.glyphs', DONE = 'ascizard.met', WAVE = 'ascizard.wave';
+/** Where you set out from, which there is no going back to: on the chart, but not to be sailed to. */
+export const PRISON = { id: 'the-dons-prison', name: "the Don's prison", at: [176, 72], about: 'where you set out from' };
+/** And somewhere there is no chart of yet: where the dragon went. */
+export const MOUNTAIN = { id: 'the-dragons-mountain', name: "the dragon's mountain", at: [12, 470], about: 'off the chart, to the north' };
+
+/** Where something on the chart is: metres east and south of its middle. */
+export const chartPos = ({ at: [bearing, d] }) => ({ x: Math.sin((bearing * Math.PI) / 180) * d, z: -Math.cos((bearing * Math.PI) / 180) * d });
+/** How far the chart reaches, in those metres: [west, east, north, south]. */
+export const CHART_SPAN = [-205, 205, -240, 105];
+/** Where something on the chart is drawn on a chart w across and d high, about its middle. */
+export function chartAt(c, w, d) {
+  const p = chartPos(c), [x0, x1, z0, z1] = CHART_SPAN;
+  return { x: ((p.x - x0) / (x1 - x0) - 0.5) * w, z: ((p.z - z0) / (z1 - z0) - 0.5) * d };
+}
+
+const PRIZES = 'ascizard.prizes', GLYPHS = 'ascizard.glyphs', DONE = 'ascizard.met', WAVE = 'ascizard.wave', HELD = 'ascizard.held', ABOARD = 'ascizard.aboard';
 const keep = (store, key, value) => { try { store.setItem(key, value); } catch { /* private mode */ } };
 
 /** The places whose prize has been taken. */
@@ -49,19 +67,41 @@ export function met() {
 }
 export function dealtWith(id) { keep(localStorage, DONE, JSON.stringify([...met().add(id)])); }
 /** A new game: none of it has happened. */
-export function forget() { for (const key of [PRIZES, GLYPHS, DONE]) try { localStorage.removeItem(key); } catch { /* private mode */ } }
+export function forget() { for (const key of [PRIZES, GLYPHS, DONE, 'ascizard.chart']) try { localStorage.removeItem(key); } catch { /* private mode */ } }
 
 /** Did the player come here from the ship (or to the ship from somewhere)? */
 export const travelled = () => new URLSearchParams(location.search).has('via');
 
-/** Leave for another scene, under a wave. */
-export function go(game, query) {
-  if (game.wave?.up) return;
-  game.wave = new Wave(true, () => {
+/**
+ * Leave for another scene, under a wave; or (quiet) as you are, the screen held
+ * up until the next is ready. pose: where the player is on board, to carry on from.
+ */
+export function go(game, query, { quiet = false, pose = null } = {}) {
+  if (game.wave?.up || game.leaving) return;
+  const leave = () => {
     if (game.onLeave) return game.onLeave(query);
-    keep(sessionStorage, WAVE, '1');
+    if (pose) keep(sessionStorage, ABOARD, JSON.stringify(pose));
+    if (quiet) keep(sessionStorage, HELD, JSON.stringify({ chars: String.fromCharCode(...game.screen.chars), fg: Array.from(game.screen.fg).join(',') }));
+    else keep(sessionStorage, WAVE, '1');
     location.search = `?${query}`;
-  });
+  };
+  if (quiet) { game.leaving = true; leave(); } else game.wave = new Wave(true, leave);
+}
+
+/** Where the player was standing on board in the last scene, if they came here aboard (and only the once). */
+export function boarding() {
+  try { const pose = JSON.parse(sessionStorage.getItem(ABOARD)); sessionStorage.removeItem(ABOARD); return pose; } catch { return null; }
+}
+
+/** The screen as the last scene left it, if it went quietly: put it up while this one gets ready. */
+export function holdOver(screen) {
+  let held = null;
+  try { held = JSON.parse(sessionStorage.getItem(HELD)); sessionStorage.removeItem(HELD); } catch { /* private mode */ }
+  if (!held || held.chars.length !== screen.chars.length) return false;
+  for (let i = 0; i < held.chars.length; i++) screen.chars[i] = held.chars.charCodeAt(i);
+  screen.fg.set(held.fg.split(',').map(Number));
+  screen.draw();
+  return true;
 }
 export const toShip = (game, from) => go(game, `scene=ship&via=${encodeURIComponent(from)}`);
 

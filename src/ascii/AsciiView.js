@@ -127,6 +127,7 @@ export class AsciiView {
     this.underDepth = new Float32Array(cols * rows);
     this.ground = 'contours'; // one of GROUND_MODES
     this.shadows = false;
+    this.toned = true; // hatch in the sides of things (FLAG.TONE) that are away from the light
     this.hatched = false; // draw shadows as hatching, and leave the paper alone
     this.inked = false; // draw outlines with whatever character looks most like them, rather than by the rules in lineChar()
     this.shadowSpan = SHADOW_SPAN;
@@ -289,12 +290,13 @@ export class AsciiView {
       // project the bounding box's corners to find the thing's size on screen
       const { min, max } = ent.box;
       const mw = ent.group.matrixWorld;
-      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, depth = 0, ok = true;
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, depth = 0, near = Infinity, ok = true;
       for (let k = 0; k < 8; k++) {
         v.set(k & 1 ? max.x : min.x, k & 2 ? max.y : min.y, k & 4 ? max.z : min.z).applyMatrix4(mw);
         const d = -(inv[2] * v.x + inv[6] * v.y + inv[10] * v.z + inv[14]);
         if (d < 0.3) { ok = false; break; }
         depth += d / 8;
+        if (d < near) near = d;
         v.applyMatrix4(vp);
         const cx = (v.x * 0.5 + 0.5) * cols, cy = (0.5 - v.y * 0.5) * rows;
         if (cx < x0) x0 = cx;
@@ -313,12 +315,18 @@ export class AsciiView {
       while (k < icons.length - 1 && Math.min(h / icons[k].h, w / icons[k].w) < ICON_STEP) k++;
       if (Math.min(h / icons[k].h, w / icons[k].w) < (ent.iconCull ?? ICON_CULL)) continue;
       if (x1 < -3 || x0 > cols + 3 || y1 < -3 || y0 > rows + 3) continue;
-      list.push({ ent, icon: icons[k], depth, x0, y0, x1, y1 });
+      // (an icon for a whole island is drawn at the island's near edge, or the island's own shore would hide it)
+      list.push({ ent, icon: icons[k], depth: ent.iconFront ? near : depth, x0, y0, x1, y1 });
     }
-    // parts of a group follow the entity whose icon stands for the group
+    // parts of a group follow the entity whose icon stands for the group: hidden while it is an icon
     for (const ent of this.world.entities.values()) {
-      if (ent.hideWith) ent.group.visible = !(ent.hideWith._asIcon && !ent.hideWith.removed);
+      const by = ent.hideWith;
+      if (!by) continue;
+      if (by._asIcon && !by.removed) { ent.group.visible = false; ent._hiddenWith = true; }
+      else if (ent._hiddenWith) { ent._hiddenWith = false; ent.group.visible = !ent._asIcon; }
     }
+    // ...and so are their own icons, if they have any
+    for (let k = list.length - 1; k >= 0; k--) if (list[k].ent._hiddenWith) list.splice(k, 1);
   }
 
   /** Switch an entity between full detail and silhouette-only (no inner lines). */
@@ -364,13 +372,16 @@ export class AsciiView {
       for (let rr = 0; rr < icon.h; rr++) {
         const r = r0 + rr;
         if (r < 0 || r >= rows) continue;
+        // (a solid icon blots out what is behind it between its outer edges, as well as where it has marks)
+        const line = icon.rows[rr], a = ent.iconSolid ? line.search(/\S/) : icon.w, b = ent.iconSolid ? line.trimEnd().length : 0;
         for (let cc = 0; cc < icon.w; cc++) {
-          const ch = icon.rows[rr].charCodeAt(cc);
+          const ch = line.charCodeAt(cc);
           const c = c0 + cc;
-          if (ch === 32 || c < 0 || c >= cols) continue;
+          if ((ch === 32 && !(cc > a && cc < b)) || c < 0 || c >= cols) continue;
           const cell = r * cols + c;
           if (depth > cellFar[cell] * 1.02 + 0.3) continue; // behind everything visible in this cell
           if (charId[cell] && !iconId[cell] && charDepth[cell] < depth * 0.98) continue; // a nearer outline is drawn here
+          if (ch === 32) { chars[r * stride + c] = 32; if (!iconId[cell]) charId[cell] = 0; continue; }
           if (charId[cell] && !iconId[cell]) {
             // whatever outline was here stays "under" the icon
             underId[cell] = charId[cell]; underChar[cell] = soloChar[cell]; underDepth[cell] = charDepth[cell];
@@ -656,7 +667,7 @@ export class AsciiView {
             who = own;
             far = dep[best];
             if (flags[own] & FLAG.INK) { ch = this._marks(cx, cy, own === this.world.sea?.sky.id); col = this._markColor; }
-            else if (flags[own] & FLAG.TONE && ch === CH.SPACE) { ch = this._tone(cx, cy, mid, shadow, own); col = COLOR.SOFT; }
+            else if (flags[own] & FLAG.TONE && ch === CH.SPACE && this.toned) { ch = this._tone(cx, cy, mid, shadow, own); col = COLOR.SOFT; }
             if (ch === CH.SPACE && flags[own] & FLAG.STRATA && buf[mid] === own) {
               const mark = this._contour(cx, cy, own, dep[best]);
               if (mark) { ch = mark; col = COLOR.FAINT; }

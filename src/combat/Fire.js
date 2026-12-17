@@ -150,7 +150,7 @@ export class Fire {
       ent.burn -= dt;
       // flames
       const rate = ent.kind === 'ball' ? 3 : 10 + Math.min(20, ent.pieces.length * 2);
-      if (Math.random() < rate * dt) {
+      if (Math.random() < rate * dt && !ent._hiddenWith) {
         const p = this._where(ent);
         const j = ent.kind === 'ball' ? 0.15 : 0.3;
         p.x += (Math.random() - 0.5) * j; p.z += (Math.random() - 0.5) * j; p.y += Math.random() * j;
@@ -220,7 +220,7 @@ export class Fire {
   _flames() {
     const { world, fx } = this.game;
     for (const ent of world.entities.values()) {
-      if (!ent.lit) continue;
+      if (!ent.lit || ent._hiddenWith) continue; // (nor while it is part of a far-off drawing)
       for (const piece of ent.pieces) {
         if (piece.hull.part !== 'flame') continue;
         const c = _p.copy(piece.hull.center).applyMatrix4(piece.mesh.matrixWorld);

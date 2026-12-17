@@ -1,24 +1,46 @@
 // The shots director.js can film: where each starts (`query`), and what the
 // player does in it (`run`, given the camera and the game). Each is a little
 // tour, played the way a person would play it, for looking at how a place reads.
-import { landed } from '../level/voyage.js';
-
 const find = (game, test) => [...game.world.entities.values()].find(test);
 const at = (ent, lift = 0) => () => { if (!ent || ent.removed) return null; const t = ent.body.translation(); return { x: t.x, y: t.y + lift, z: t.z }; };
 
-/** Come ashore on a sketched island, look round, and make for the prize. */
+/** Walk about the deck of your ship by points in her own frame ([x, z]: x to starboard, z aft), looking where you go. */
+async function deckTo(cam, game, points, o = {}) {
+  const v = game.vessel;
+  for (const [x, z] of points) {
+    const p = v.toWorld({ x, y: 0, z });
+    cam.aim = null;
+    await cam.go(p.x, p.z, { r: 0.45, most: 12, ...o });
+  }
+}
+
+/** Sail in to a landing place, aboard: on the forecastle, watching the land come up ahead (`look`, a point on it). */
+async function comeIn(cam, game, look) {
+  cam.face(look, 0.5);
+  await cam.wait(3);
+  await cam.until(() => game.vessel.phase() === 'moored', 60);
+  await cam.wait(2);
+}
+
+/** Off the ship at the berth: aft from the forecastle, to the gangway, and down the plank to the landing. */
+async function ashore(cam, game) {
+  const s = game.vessel.berth.side;
+  await deckTo(cam, game, [[0, -9.5], [s * 2, -1.5], [s * 2.6, 0.7], [s * 9.5, 0.7]]);
+}
+
+/** Come in by sea to a sketched island, go ashore, look round, and make for the prize. */
 const island = (name) => ({
   query: `scene=sketch&name=${name}&via=ship`,
   async run(cam, game) {
-    landed(game);
     const prize = find(game, (e) => e.name === 'the prize' && e.body);
-    cam.look(-game.player.yaw * 57.3, 2, 0.5);
-    await cam.wait(2.5);
+    const land = prize ? at(prize, 4) : { x: game.vessel.berth.x - game.vessel.berth.out[0] * 40, y: 6, z: game.vessel.berth.z - game.vessel.berth.out[1] * 40 };
+    await comeIn(cam, game, land);
+    await ashore(cam, game);
     const start = game.player.yaw * -57.3;
-    for (const turn of [-70, 60, 0]) { cam.look(start + turn, 4, 0.7); await cam.wait(2.6); }
+    for (const turn of [-60, 50, 0]) { cam.look(start + turn, 4, 0.7); await cam.wait(2.4); }
     if (prize) {
       cam.face(at(prize, 0.5), 0.8);
-      await cam.wait(3);
+      await cam.wait(2.5);
       const t = prize.body.translation();
       cam.aim = null;
       await cam.go(t.x, t.z, { r: 3, most: 16 });
@@ -33,8 +55,15 @@ export const SHOTS = {
   'sunken-shrine': {
     query: 'scene=deep&via=ship',
     async run(cam, game) {
-      landed(game);
-      cam.look(0, 75, 0.7); // the boat, overhead
+      await comeIn(cam, game, { x: 2, y: 2, z: 10 });
+      // over the side
+      const v = game.vessel, w = (x, z) => v.toWorld({ x, y: 0, z });
+      await deckTo(cam, game, [[0, -9.5], [2.5, -2], [3, 0.7]]);
+      const out = w(9, 0.7);
+      cam.face({ x: out.x, y: -2, z: out.z }, 1.2);
+      await cam.go(out.x, out.z, { r: 0.5, most: 4 });
+      await cam.until(() => game.player.eye.y < -1.5, 4);
+      cam.look(0, 75, 0.7); // the ship, overhead
       await cam.wait(3.5);
       cam.look(-20, -25, 0.7);
       await cam.wait(2.5);
@@ -80,10 +109,15 @@ export const SHOTS = {
   },
 
 
-  /** Out of the mountain, the country below, the dragon, down to the boat and away. */
+
+  /** Out of the mountain, the dragon, down to the cove and the ship; aboard, the chart, and away. */
   'way-out': {
     query: 'scene=escape&home=off',
     async run(cam, game) {
+      // (as if playing: the chart has not been unrolled yet)
+      const { chart } = game.vessel.rig;
+      chart.unroll(0);
+      for (const ent of [chart.sheet, chart.marks, ...chart.rollers]) game.vessel.placePart(ent);
       game.player.moveTo({ x: 20, y: 0, z: 8 });
       game.player.yaw = 0; game.player.pitch = 0;
       cam.look(0, 0);
@@ -91,56 +125,64 @@ export const SHOTS = {
       // the dragon comes over: watch it go
       const dragon = () => find(game, (e) => e.name === 'the dragon');
       await cam.until(() => dragon(), 3);
-      if (dragon()) { cam.face(at(dragon()), 2.2); await cam.wait(7); }
-      cam.look(-4, -16, 0.5);
+      if (dragon()) { cam.face(at(dragon()), 2.2); await cam.until(() => !dragon(), 9); }
+      cam.look(-2, -14, 0.5);
       await cam.go(20, -16, { r: 0.6 });
-      await cam.wait(5);
-      cam.look(10, -9, 0.6);
-      await cam.wait(3);
-      // down the long slope, to the boat
-      cam.aim = null;
-      await cam.go(40, -255, { r: 4, run: true, most: 30 });
-      cam.look(25, 0, 0.6);
-      await cam.go(43, -262, { r: 3 });
-      await cam.wait(3);
-      cam.press('KeyF');
       await cam.wait(4);
+      // down the path to the cove, and along the jetty
+      cam.aim = null;
+      await cam.go(20, -60, { r: 1.5, run: true, most: 20 });
+      await cam.go(20, -81, { r: 0.6, most: 12 });
+      // up the plank, and aboard
+      const s = game.vessel.berth.side;
+      await deckTo(cam, game, [[s * 6, 0.7], [s * 2.4, 0.7], [s * 3.5, 1.2], [s * 3.5, 6.2], [1.7, 9.3]]);
+      cam.face(game.vessel.toWorld({ x: 1.7, y: 5.6, z: 10.9 }), 1.2);
+      await cam.wait(2.5);
+      cam.press('KeyF'); // unroll the chart
+      await cam.until(() => game.menu, 4);
+      await cam.wait(3);
+      for (let i = 0; i < 2; i++) { cam.press('ArrowRight'); await cam.wait(1.6); }
+      cam.press('Enter'); // a course for wherever that is
+      cam.look(-game.vessel.heading * 57.3 + 180, 2, 0.4);
+      await cam.wait(3);
+      cam.aim = null;
+      await cam.until(() => cam.left, 40, () => cam.face(() => game.vessel.toWorld({ x: 0, y: 6, z: -60 }), 0.6));
     },
   },
 
-  /** Aboard for the first time; look round the deck and the islands; sail for one. */
-  'taking-ship': {
-    query: 'scene=ship&via=escape',
+  /** On the open sea between one island and the next: the deck, the chart, and on until the next comes up ahead. */
+  'open-sea': {
+    query: 'scene=ship&via=the-dons-prison&bound=the-standing-keep',
     async run(cam, game) {
-      landed(game);
       cam.look(0, 1, 0.4);
       await cam.wait(3);
-      for (const [b, up] of [[-60, 2], [-160, -14], [150, -6], [35, 3]]) { cam.look(b, up, 0.6); await cam.wait(4); }
-      cam.look(-21, 2, 0.6); // the standing keep
-      await cam.wait(3);
+      for (const [b, up] of [[-70, 2], [-160, -14], [150, -6]]) { cam.look(b, up, 0.6); await cam.wait(3); }
+      await deckTo(cam, game, [[0, -9.5], [1.8, -2], [3.5, 1.5], [3.5, 6.2], [1.7, 9.3]]);
+      cam.face({ x: 1.7, y: 5.6, z: 10.9 }, 1.2);
+      await cam.wait(1.5);
       cam.press('KeyF');
-      cam.aim = null;
-      await cam.until(() => cam.left, 25);
-      await cam.wait(1);
+      await cam.wait(4);
+      cam.press('Escape');
+      cam.look(0, 2, 0.5);
+      await cam.until(() => cam.left, 40);
     },
   },
 
   'quiet-shore': {
     query: 'scene=beach&via=ship',
     async run(cam, game) {
-      landed(game);
-      cam.look(0, -4, 0.4);
-      await cam.wait(3);
+      await comeIn(cam, game, { x: -22, y: 12, z: -92 });
+      await ashore(cam, game);
       cam.look(-40, 4, 0.4); // the lighthouse
-      await cam.wait(4);
-      cam.look(-70, 3, 0.4); // the castle on the headland
-      await cam.wait(3.5);
-      cam.look(10, 4, 0.5); // the sun on the sea
       await cam.wait(3);
-      cam.look(6, -8, 0.8);
-      await cam.go(4, -8, { r: 1, most: 12 });
+      cam.look(-80, 3, 0.4); // the castle on the headland
+      await cam.wait(3);
+      cam.aim = null;
+      await cam.go(12, -4, { r: 1, most: 12 });
+      cam.look(0, -4, 0.5);
+      await cam.go(4, 4, { r: 1, most: 12 });
       cam.look(-10, 2, 0.4);
-      await cam.wait(4);
+      await cam.wait(3);
     },
   },
 
@@ -150,7 +192,7 @@ export const SHOTS = {
 
   /** The whole thing: the build-up, the fight, and the end of it. */
   kraken: {
-    query: 'scene=ship&meet=kraken&via=quiet-shore',
+    query: 'scene=ship&meet=kraken&via=quiet-shore&bound=the-drowned-temple',
     async run(cam, game) {
       const b = game.beast;
       game.player.moveTo({ x: 0.5, y: 4.15, z: -15 });

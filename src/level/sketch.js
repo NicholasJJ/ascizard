@@ -17,9 +17,11 @@ import { crate, table, oilBarrel, candelabra, brazier, pickup, IRON, STONE } fro
 import { asLevel, dig, surfaces, surfaceGeometry, rockBoxes, rockAt, piecesOf, middle, turned, isDug, MATERIALS } from './blocks.js';
 import { Structures, Water, Works } from './works.js';
 import { growIsle } from './isle.js';
-import { fleet } from './coast.js';
+import { fleet, farOff, madeSince } from './coast.js';
+import { LANDMARKS } from './landmarks.js';
 import { rowingBoat } from './seaside.js';
-import { CHART, known, prompt, takePrize, toShip, travelled } from './voyage.js';
+import { CHART, known, takePrize, travelled } from './voyage.js';
+import { berth } from './aboard.js';
 import { GLYPHS } from '../spells.js';
 import { COLOR } from '../config.js';
 
@@ -60,10 +62,15 @@ export function buildSketch(world, game, level) {
   const outside = (f) => isle && (f.by < 0 || level.blocks[f.by]?.look === 'sky');
   const mesh = (name, list, o) => (list.length ? world.addMesh({ name, geometry: surfaceGeometry(list), ...o }) : null);
   const floors = faces.filter(up), walls = faces.filter((f) => !up(f));
+  // (on an island, what stands up off its ground is a building, and is drawn apart from it: see farOff below)
+  const raised = (f) => !!isle && (f.axis === 1 ? f.at : f.axis === 0 ? f.u1 : f.v1) > isle.top + 0.05;
   const floor = world.addMesh({ name: 'floor', geometry: surfaceGeometry([...floors.filter((f) => !outside(f)), NOWHERE]), boxes: rockBoxes(rock), flags: FLAG.DOTS | FLAG.INDOORS, backdrop: true });
-  mesh('floor', floors.filter(outside), { collide: false, flags: FLAG.DOTS, backdrop: true });
-  mesh('rock', walls.filter((f) => !outside(f)), { collide: false });
-  mesh('rock', walls.filter(outside), { collide: false, flags: FLAG.TONE });
+  const built = world.nextId; // (from here on, what is made is the level itself, as opposed to the island it stands on)
+  const indoors = mesh('rock', walls.filter((f) => !outside(f)), { collide: false });
+  const ground = [false, true].flatMap((up) => [
+    mesh('floor', floors.filter((f) => outside(f) && raised(f) === up), { collide: false, flags: FLAG.DOTS, backdrop: true }),
+    mesh('rock', walls.filter((f) => outside(f) && raised(f) === up), { collide: false, flags: FLAG.TONE }),
+  ].filter((e) => e && !up));
   const standing = new Structures(world, rock), water = new Water(world), works = new Works(world);
   if (isle) water.pools.push({ b: { x: -1e4, z: -1e4, w: 2e4, d: 2e4, h: 20 }, ent: { body: { translation: () => ({ y: isle.sea.level - 10 }) } }, get top() { return isle.sea.level; }, dry: (x, z) => isle.out(x, z) === 0 });
 
@@ -114,7 +121,7 @@ export function buildSketch(world, game, level) {
   // ---- things -----------------------------------------------------------------------------
   const rng = mulberry32(5);
   const id = new URLSearchParams(location.search).get('name');
-  let won = false, moored = null; // has the prize been taken; where the boat back to the ship is
+  let won = false; // has the prize been taken
   const watch = []; // things that wait for the player to come near
   let start = null;
   const roofOver = (x, y, z) => { let h = y + 0.2; while (h < y + 40 && !rockAt(rock, x, h, z)) h += 0.1; return h; };
@@ -170,9 +177,8 @@ export function buildSketch(world, game, level) {
     }
   }
 
-  /** The way back to the ship. */
+  /** A rowing boat, tied up somewhere. */
   function boat({ x, z, yaw = 0 }) {
-    moored = { x, z };
     const b = rowingBoat(), level0 = isle ? isle.sea : { level: floorUnder(x, 2, z) };
     fleet(world, level0, 3)('rowing boat', x, z, (yaw * Math.PI) / 180, [...b.sides, b.floor, b.fittings].map((part) => [part, { noShadow: false }]), { roll: 0.05, scale: 0.3 });
   }
@@ -224,15 +230,15 @@ export function buildSketch(world, game, level) {
     const now = rooms.filter((b) => p.x > b.x && p.x < b.x + b.w && p.z > b.z && p.z < b.z + b.d && feet > b.y - 0.3 && (feet < b.y + b.h || b.look === 'sky')).reduce((a, b) => (!a || b.w * b.d < a.w * a.d ? b : a), null);
     if (now && now !== room) { if (game.msgT < 1 || !room) game.say(`(${now.name})${now.note ? ` ${now.note}` : ''}`, 4); room = now; }
   };
-  // If you came by sea, you can leave by it: from your boat, or where you came in if there isn't one; and once you have
-  // what you came for, from anywhere.
-  const leaving = () => {
-    const p = game.player.position, way = moored ?? game.start;
-    if (moored || travelled()) if (Math.hypot(p.x - way.x, p.z - way.z) < 4.5 && Math.abs(p.y - game.start.y) < 4) return 'row back to the ship';
-    return won && travelled() ? 'back to the ship with it' : null;
-  };
-  game.use = () => { if (leaving()) toShip(game, id); };
-  game.drawn.push((screen) => { const way = game.mode === 'walk' && !game.wave && leaving(); if (way) prompt(screen, `F: ${way}`); });
+  // Your ship lies at the jetty (level/aboard.js): you leave as you came, by plotting a course on her chart.
+  const here = CHART.find((c) => c.id === id) ?? { id: id ?? 'somewhere', name: (level.name ?? 'somewhere').replace(/-/g, ' '), about: '' };
+  // From out at sea, what is built on the island is one little drawing (landmarks.js). The ground it stands on
+  // stays as it is, like the island round it. (What is indoors goes with the building, but isn't measured.)
+  if (isle && LANDMARKS[here.id]) {
+    const made = madeSince(world, built).filter((e) => !ground.includes(e));
+    farOff(world, here.name, [floor, ...made], LANDMARKS[here.id], { above: isle.top - 0.5, measure: made.filter((e) => e !== indoors) });
+  }
+  const moor = isle?.dock ? berth(world, game, { sea: isle.sea, berth: isle.dock, here }) : null;
 
   // somebody playing brings what they have found so far; somebody trying the level out has what it says in its file
   for (const ch of (playing && known()) || (level.knows ?? '')) game.glyphs.add(ch);
@@ -244,7 +250,8 @@ export function buildSketch(world, game, level) {
     const b = level.blocks.find((o) => o.of === 'air');
     start = { at: { x: b.x + b.w / 2, y: b.y, z: b.z + b.d / 2 }, yaw: 0 };
   }
-  return { start: start.at, yaw: start.yaw, intro: playing ? `You row ${isle ? 'ashore' : 'in'}. This is ${(level.name ?? '').replace(/-/g, ' ')}.` : `"${level.name}", blocked out. ${level.about ?? ''}` };
+  if (moor?.start) return { start: moor.start, yaw: moor.yaw, pitch: moor.pitch, intro: `Land ahead: ${here.name}.` };
+  return { start: start.at, yaw: start.yaw, intro: playing ? `This is ${here.name}.` : `"${level.name}", blocked out. ${level.about ?? ''}` };
 }
 
 const _v = new THREE.Vector3();

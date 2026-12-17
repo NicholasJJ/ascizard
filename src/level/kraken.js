@@ -1,6 +1,6 @@
 // The kraken: what is in the sea on the way to the drowned temple.
 //
-// It takes its time. The wind drops, the gulls leave, a mist hides the islands; something long and dark
+// It takes its time. The wind drops, the gulls leave, a mist comes down; something long and dark
 // goes round the ship underneath the water, something knocks on the hull. Then
 // the arms come up, and then the rest of it.
 //
@@ -103,7 +103,7 @@ export class Kraken {
     this.sea.gloom.value = ease(t / 6) * lifts;
     this.calm(ease(t / 7) * lifts);
 
-    this.once('wind', t > 0.5, () => game.say('The wind drops, and the gulls leave. A mist is coming down on the water: one by one the islands go out.', 7));
+    this.once('wind', t > 0.5, () => game.say('The wind drops, and the gulls leave. A mist is coming down on the water, and the clouds go out one by one.', 7));
     this.once('under', t > 8, () => game.say('Something goes by under the keel. It takes a long time to go by.', 6));
     this.once('knock', t > 14.5, () => { game.shake = 0.5; game.say('A knock on the hull, from underneath.', 4); this.froth(0, -10, 14); });
     this.once('knock again', t > 17, () => { game.shake = 0.8; this.froth(0, -14, 14); });

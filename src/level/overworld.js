@@ -13,6 +13,7 @@ import * as model from './models.js';
 import { addSea } from '../world/sea.js';
 import { CLEAN, yawQuat, brigParts, fleet, sunAt } from './coast.js';
 import { rowingBoat } from './seaside.js';
+import { CASTLE } from './landmarks.js';
 import { COLOR } from '../config.js';
 
 const SIZE = 1400, SEGMENTS = 280; // squares of 5 m: the cave mouth below is laid out on that grid
@@ -45,12 +46,7 @@ const ICON = {
   pine: [[' ^ ', '/^\\', '/^\\', ' | '], ['^', '^', '|'], ['^', '|'], ['^']],
   house: [['  ____  ', ' /    \\ ', '/______\\', '|_[]_n_|'], [' __ ', '/__\\', '|__|'], ['/\\', '[]'], ['n']],
   chapel: [['   +   ', '   A   ', '  /_\\  ', ' _|_|__', '/      \\', '|_n__[]|'], [' + ', ' A ', '/_\\', '|_|'], ['+', 'A'], ['t']],
-  castle: [
-    ['           |>          ', '    _     _|_     _    ', '   /_\\   |___|   /_\\   ', ' __|_|___|   |___|_|__ ', ' |_|_|_|_|   |_|_|_|_| ', ' |       |___|       | ', ' |_______|/^\\|_______| '],
-    ['     |>    ', ' A  _|_  A ', '[_]_| |_[_]', '|___|^|___|'],
-    ['A_n_A', '|_^_|'],
-    ['M'],
-  ],
+  castle: CASTLE,
   cloud: [['    .--.     ', ' .-(    ).-. ', '(___.__)____)'], [' .--. ', '(____)'], ['~~']],
   dragon: [['\\\\_/^\\_//', '    V~~   '], ['~^v^~'], ['w']],
 };
@@ -171,9 +167,10 @@ export function buildOverworld(world) {
 
 /**
  * The dragon comes over the mountain from behind the player, low enough to
- * duck from, and beats away north to its island, where it stays, circling the peak.
+ * duck from, and beats away north to its island, where it stays, circling the
+ * peak. Or (away) out to sea, low over the water and then climbing, until it is gone.
  */
-export function dragonFlyover(world, game) {
+export function dragonFlyover(world, game, { away = false } = {}) {
   const p = game.player.position;
   const { lair } = PLACES;
   const top = height(lair.x, lair.z);
@@ -181,9 +178,15 @@ export function dragonFlyover(world, game) {
     new THREE.Vector3(p.x - 10, 60, p.z + 36), // over the mountain behind
     new THREE.Vector3(p.x - 3, CLIFF + 12, p.z + 10), // clearing the lip of the cliff over the cave mouth...
     new THREE.Vector3(p.x + 1, p.y + 12, p.z - 4), // ...and diving: right overhead
-    new THREE.Vector3(p.x + 22, p.y + 4, p.z - 90), // out over the slope
-    new THREE.Vector3(p.x + (lair.x - p.x) * 0.55, -20, lair.z * 0.5),
-    new THREE.Vector3(lair.x - 50, top + 20, lair.z + 45), // up to the peak
+    ...(away ? [
+      new THREE.Vector3(p.x + 14, p.y - 6, p.z - 90), // down the cove, over the ship's masts
+      new THREE.Vector3(p.x + 40, p.y + 6, p.z - 330), // out over the sea
+      new THREE.Vector3(p.x + 90, p.y + 150, p.z - 900), // and up, and away
+    ] : [
+      new THREE.Vector3(p.x + 22, p.y + 4, p.z - 90), // out over the slope
+      new THREE.Vector3(p.x + (lair.x - p.x) * 0.55, -20, lair.z * 0.5),
+      new THREE.Vector3(lair.x - 50, top + 20, lair.z + 45), // up to the peak
+    ]),
   ]);
   const at = [0, 1.1, 2, 5.3, 11.8, 19.3]; // seconds at each of those
   let t = 0, circle = 0;
@@ -211,6 +214,9 @@ export function dragonFlyover(world, game) {
       if (t < end) {
         path.getPoint(along(t), pos);
         path.getPoint(along(Math.min(end, t + 0.1)), ahead);
+      } else if (away) {
+        w.dead.push(ent); // (gone)
+        return;
       } else {
         // home: round and round the peak
         circle += (16 / 75) * dt;
@@ -224,7 +230,7 @@ export function dragonFlyover(world, game) {
       if (!told && t > 2.2) {
         told = true;
         game.flags.add('saw-dragon');
-        game.say('A dragon. It passes close enough to count the scales, and beats away north, to the mountain that stands in the sea.', 10);
+        game.say(away ? 'A dragon. It passes close enough to count the scales, and beats away north, out over the sea, until it is gone.' : 'A dragon. It passes close enough to count the scales, and beats away north, to the mountain that stands in the sea.', 10);
       }
     },
   });

@@ -2,6 +2,7 @@
 // bottom of the sea, and what is kept behind it.
 //
 //   ?scene=deep        &from=x,y,z to start somewhere else in it
+//                      &via=ship: come in by sea, aboard your ship (level/aboard.js)
 //
 // An experiment in how the world can look under water, in ink only:
 //   - murk: what is far off turns from black ink to blues and then breaks up;
@@ -18,7 +19,9 @@
 //     eyes in the walls that open as you go by, an idol, a pit
 //
 // The way through, roughly (to be gone over properly later):
-//   the reef      where you come down, under the boat: kelp, a wreck
+//   the stones    a ring of them standing up out of the sea, far from any land;
+//                 your ship anchors in the middle and you go over the side
+//   the reef      where you come down, under the ship: kelp, a wreck
 //   the drop      the reef ends in a cliff; far below, ruins
 //   the ruins     blocks of stone too big and not square, monoliths with writing
 //                 on them, an arch with its lintel held up by two pillars
@@ -35,10 +38,13 @@ import * as THREE from 'three';
 import { FLAG } from '../world/World.js';
 import { boxPoints, prismPoints, ellipsoidPoints, rockPoints, rotatePoints, offsetPoints as at, fbm, noise2, smoothstep, mulberry32 } from '../world/shapes.js';
 import { loadArt } from './art.js';
-import { CLEAN, yawQuat } from './coast.js';
-import { brig, rowingBoat, spar } from './seaside.js';
+import { CLEAN, farOff, inkLight } from './coast.js';
+import { LANDMARKS } from './landmarks.js';
+import { brig, spar } from './seaside.js';
 import { STONE, WOOD } from './props.js';
-import { prompt, takePrize, toShip, travelled } from './voyage.js';
+import { CHART, prompt, takePrize } from './voyage.js';
+import { DECK, GANGWAY, berth, lanes } from './aboard.js';
+import { addSea } from '../world/sea.js';
 import ART from './deep.art.json?url';
 import { COLOR, COLS, VIEW_ROWS } from '../config.js';
 
@@ -48,7 +54,10 @@ const FOOT = -42, FACE_Z = -92; // the sea bed in front of the cliff, and the cl
 const HALL = { x: 0, y: -39, z: -104 }, SHRINE = { x: 19, y: -47, z: -110 }, FLOOR = -54, PIT = { x: 19, z: -110 };
 const NEAR = 7, FAR = 46; // the murk: where it begins, and where there is nothing to see any more
 const BELOW = new THREE.Vector3(-0.45, -0.55, 0.35).normalize(); // in the cave: what light there is comes up out of the pit
-const SUN = new THREE.Vector3(0.3, 0.72, 0.62).normalize(); // the light, coming down: from well round to the south, so that the face in the cliff (which looks south) is lit, and its brow and eyes are dark
+const SUN = new THREE.Vector3(0.3, 0.72, 0.62).normalize();
+/** Where your ship anchors: in the middle of the ring of stones, over the reef, her bow to the east. In from the south. */
+const ANCHOR = { x: -4, z: 12, heading: Math.PI / 2, side: 1, dock: null, out: [0, 1] };
+const RING = { x: 2, z: 10, r: 40 }; // the light, coming down: from well round to the south, so that the face in the cliff (which looks south) is lit, and its brow and eyes are dark
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const hash = (a, b, c = 0) => { let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
 const quat = (yaw, pitch = 0, roll = 0) => new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, roll, 'YXZ'));
@@ -180,7 +189,8 @@ export async function buildDeep(world, game) {
   game.camera.far = FAR + 6;
   game.camera.updateProjectionMatrix();
   view.aimSun(SUN, 46);
-  view.shadows = view.hatched = view.inked = true;
+  view.hatched = view.inked = true;
+  view.shadows = view.toned = false; // plain outlines in daylight, as everywhere (see inkLight)
 
   const terrain = world.addTerrain({ name: 'the sea bed', size: 320, segments: 160, height, flags: FLAG.TERRAIN, surface: () => 2 });
   const H = (x, z) => terrain.heightAt(x, z);
@@ -208,14 +218,28 @@ export async function buildDeep(world, game) {
     return write ? written(ent, w, h, d, glow) : ent;
   };
 
-  // ---- the reef, where you come down ---------------------------------------------------------
-  const boat = rowingBoat();
-  const BOAT = { x: 0, z: 12 };
-  const boatParts = [...boat.sides, boat.floor, boat.fittings].map((pieces) => world.addConvex({ name: 'your rowing boat', position: [BOAT.x, -0.4, BOAT.z], rotation: yawQuat(0.4), pieces, ...WOOD, flags: CLEAN, sliceable: false, noShadow: true }));
+  // ---- the stones, and the reef under them -----------------------------------------------------
+  // Above the water: the sea, the sky, and the tops of the stones. (Below it, that is all put away.)
+  const sea = addSea(world, { level: 0, sun: SUN.toArray(), terrain, size: 320, tide: 0.1 });
+  const BOAT = { x: ANCHOR.x, z: ANCHOR.z };
+  // (where she will be, or go: nothing is to stand in her way)
+  const { inward, outward } = lanes(ANCHOR);
+  const under = (x, z, r) => Math.abs(z - ANCHOR.z) < 4.3 + r && x > ANCHOR.x - 15 - r && x < ANCHOR.x + 31 + r;
+  const inLane = (x, z, r) => [...inward, ...outward].some((p) => Math.hypot(p.x - x, p.z - z) < r);
+  for (let i = 0; i < 13; i++) {
+    const a = (i / 13) * Math.PI * 2 + rand(-0.12, 0.12), r = RING.r + rand(-4, 4), x = RING.x + Math.cos(a) * r, z = RING.z + Math.sin(a) * r;
+    if (inLane(x, z, 13)) continue;
+    const h = -H(x, z) + rand(2.5, 8);
+    slab('a standing stone', x, z, rand(2.4, 3.6), h, rand(1.6, 2.4), { yaw: a + Math.PI / 2 + rand(-0.3, 0.3), lean: rand(-0.12, 0.12), roll: rand(-0.1, 0.1), glow: 0.15, hatch: ':' });
+  }
+  slab('a standing stone', RING.x - 24, RING.z - 22, 3.4, 30, 2.4, { yaw: 0.6, lean: 0.42, roll: 0.1, glow: 0.2, hatch: ':' }); // and one, inside the ring, leaning out of it
+  // from far out, the ring is a little drawing (landmarks.js): only above the water, where there is a far out to see it from
+  const ring = farOff(world, 'the stones', [...world.entities.values()].filter((e) => e.name === 'a standing stone'), LANDMARKS[ID], { above: 0 });
+  const ringIcons = ring?.icons;
   // rocks, here and there on the sand
   for (let i = 0; i < 16; i++) {
     const x = rand(-34, 34), z = rand(-14, 26);
-    if (Math.hypot(x - BOAT.x, z - BOAT.z) < 6) continue;
+    if (under(x, z, 3)) continue;
     const s = rand(0.8, 2.6);
     stone('rock', x, H(x, z) - 0.3, z, [rockPoints(rng, s * 1.3, s * 0.8, s)], { toughness: 25 });
   }
@@ -224,7 +248,7 @@ export async function buildDeep(world, game) {
   const beds = [[-9, 4], [11, -3], [-22, 14], [18, 16]];
   for (let i = 0; i < 18; i++) {
     const [bx, bz] = beds[i % beds.length], x = bx + rand(-3.5, 3.5), z = bz + rand(-3.5, 3.5);
-    if (Math.hypot(x - BOAT.x, z - BOAT.z) < 5 || Math.hypot(x + 15, z + 9) < 9) continue;
+    if (under(x, z, 3) || Math.hypot(x + 15, z + 9) < 9) continue;
     const n = 8, len = rand(1.1, 1.6), pieces = [];
     for (let k = 0; k < n; k++) {
       const stem = prismPoints(0.07, 0.06, len, 5, k * len);
@@ -343,7 +367,7 @@ export async function buildDeep(world, game) {
   ].map((s) => ({ ...s, fish: Array.from({ length: s.n }, () => ({ a: rand(0, 6.3), r: rand(0.3, 1), y: rand(-1, 1), p: V(), last: V(), flip: 1 })), scare: 0 }));
 
   // ---- as it goes ---------------------------------------------------------------------------------
-  let t = 0, woke = 0, breath = 2, snow = 0, wasInside = false;
+  let t = 0, woke = 0, breath = 2, snow = 0, wasInside = false, wasAbove = null;
   const said = new Set();
   const once = (key, when, text, secs = 7) => { if (!said.has(key) && when) { said.add(key); game.say(text, secs); } };
   const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), UP = V(0, 1, 0), X = V(1, 0, 0), Z = V(0, 0, 1);
@@ -355,18 +379,28 @@ export async function buildDeep(world, game) {
     const me = game.player?.position;
     if (!me) return;
     const eyeAt = game.player.eye;
-    // In the cave there is no daylight to throw shadows: things are shaded as if lit from below, out of the pit
+    // In the cave there is no daylight: things are hatched in as if lit from below, out of the pit
     const inside = eyeAt.z < -95 && eyeAt.y < -28;
     if (inside !== wasInside) {
       wasInside = inside;
-      view.shadows = !inside;
       view.aimSun(inside ? BELOW : SUN, 46);
+      view.toned = inside;
+    }
+    // Above the water it is an ordinary day at sea, as far as the eye can see. Under it, the murk.
+    const above = eyeAt.y > 0.05;
+    if (above !== wasAbove) {
+      wasAbove = above;
+      sea.sleep(!above);
+      if (ring) { ring.icons = above ? ringIcons : null; ring._asIcon = false; }
+      backdrop.group.visible = surface.group.visible = !above;
+      game.camera.far = above ? 900 : FAR + 6;
+      game.camera.updateProjectionMatrix();
+      if (above) inkLight(game, sea, 60);
+      else { view.aimSun(inside ? BELOW : SUN, 46); view.hatched = view.inked = true; view.toned = inside; }
     }
     uDepth.value = -eyeAt.y;
     backdrop.group.position.copy(game.camera.position);
     backdrop.group.updateMatrixWorld();
-    // the boat rides the swell
-    for (const part of boatParts) { part.body.setTranslation({ x: BOAT.x, y: -0.4 + 0.08 * Math.sin(t * 0.8), z: BOAT.z }, false); world._syncOne(part); }
     // kelp sways (every other step)
     if (Math.floor(t * 60) % 2 === 0) for (const k of kelp) {
       if (k.ent.removed) continue;
@@ -384,12 +418,12 @@ export async function buildDeep(world, game) {
       world.poseBones(k.ent);
     }
     // marine snow, and your breath
-    if ((snow -= dt) <= 0) {
+    if ((snow -= dt) <= 0 && !above) {
       snow = 0.04;
       const a = Math.random() * 6.3, r = 2 + Math.random() * 10, y = eyeAt.y + (Math.random() - 0.3) * 6;
       if (y < -0.5) game.fx.bit({ x: eyeAt.x + Math.cos(a) * r, y, z: eyeAt.z + Math.sin(a) * r }, Math.random() < 0.8 ? '.' : "'", Math.random() < 0.5 ? COLOR.FAINT : COLOR.SOFT, 4, { x: 0.05, y: -0.12, z: 0.03 });
     }
-    if ((breath -= dt) <= 0) {
+    if ((breath -= dt) <= 0 && !above) {
       breath = 2.6 + Math.random();
       for (let i = 0; i < 5; i++) game.fx.bit({ x: eyeAt.x + (Math.random() - 0.5) * 0.3, y: eyeAt.y + 0.1, z: eyeAt.z + (Math.random() - 0.5) * 0.3 }, 'oO.o'[i % 4], COLOR.SHALLOW, 2.5, { x: (Math.random() - 0.5) * 0.3, y: 1.1 + Math.random() * 0.8, z: (Math.random() - 0.5) * 0.3 });
     }
@@ -490,6 +524,7 @@ export async function buildDeep(world, game) {
 
   /** Light on the sea bed, in a moving net. */
   function caustics(v, screen) {
+    if (wasAbove) return;
     const { cols, rows, owner, ownerDepth, charId } = v;
     const k = uTime.value;
     for (let cy = 0; cy < rows; cy++) for (let cx = 0; cx < cols; cx++) {
@@ -536,6 +571,7 @@ export async function buildDeep(world, game) {
 
   /** The murk: far things go blue, and then to pieces. */
   function murk(v, screen) {
+    if (wasAbove) return;
     const { cols, rows, charDepth } = v;
     const beat = Math.floor(t * 7);
     for (let i = 0; i < cols * rows; i++) {
@@ -552,6 +588,7 @@ export async function buildDeep(world, game) {
   // fish: drawn over the view, behind whatever is nearer
   game.drawn.push((screen) => {
     const v = game.view;
+    if (wasAbove) return;
     for (const s of schools) for (const f of s.fish) {
       const p = v.project(f.p);
       if (!p || p.depth < 2 || p.depth > FAR) continue;
@@ -567,14 +604,23 @@ export async function buildDeep(world, game) {
     }
   });
 
-  // back up to the boat, and away
-  const atBoat = () => { const e = game.player.eye; return Math.hypot(e.x - BOAT.x, e.z - BOAT.z) < 4.5 && e.y > -3; };
-  game.use = () => { if (atBoat()) toShip(game, ID); };
-  game.drawn.push((screen) => { if (game.mode === 'walk' && !game.wave && atBoat()) prompt(screen, 'F: climb into the boat and row back to the ship'); });
+  // back up the ship's side, from anywhere along it near the surface
+  let her = null;
+  const alongside = () => {
+    if (!her || her.holds()) return false;
+    const e = game.player.eye, p = her.toLocal(e);
+    return e.y > -3.5 && e.y < 1.5 && p.z > -18 && p.z < 13 && Math.abs(p.x) < 7.5;
+  };
+  game.use = () => { if (!alongside()) return; const p = her.toWorld(new THREE.Vector3(Math.sign(her.toLocal(game.player.eye).x) * 3.2, DECK, GANGWAY.z)); game.player.moveTo(p); game.say('You climb her side, and stand dripping on the deck.', 3); };
+  game.usable = () => alongside();
+  game.drawn.push((screen) => { if (game.mode === 'walk' && !game.menu && alongside()) prompt(screen, 'F: climb back aboard'); });
+  const moor = berth(world, game, { sea, berth: ANCHOR, here: CHART.find((c) => c.id === ID), arrive: 'The sails come in, and the anchor goes down among the stones. Over the side, the water is very clear, and very deep.' });
+  her = moor.vessel;
 
   const from = q.get('from')?.split(',').map(Number);
-  return {
-    start: from ? { x: from[0], y: from[1], z: from[2] } : { x: BOAT.x + 1.5, y: -4.5, z: BOAT.z - 1 }, yaw: 0, pitch: -0.45,
-    intro: travelled() ? 'You go over the side, and down. The spell holds: you can breathe. Past the reef the sea bed falls away into the dark.' : 'Under the sea, over a reef. W swims the way you look; Space swims up. Past the reef the sea bed falls away into the dark.',
-  };
+  if (from) return { start: { x: from[0], y: from[1], z: from[2] }, yaw: 0, pitch: -0.45, intro: 'Under the sea, over a reef. W swims the way you look; Space swims up.' };
+  if (moor.start) return { start: moor.start, yaw: moor.yaw, pitch: moor.pitch, intro: 'Nothing on the chart here but a ring of rocks. There is nothing on the sea either: only stones, standing up out of it.' };
+  // (opened on its own: on deck, at the gangway, looking over the side)
+  const deck = her.place({ x: 2.6, y: DECK, z: GANGWAY.z, yaw: -Math.PI / 2, pitch: -0.5 });
+  return { ...deck, intro: 'Your ship, at anchor in a ring of stones. Go over the side: under water, W swims the way you look and Space swims up. F, back alongside, to climb aboard.' };
 }

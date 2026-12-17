@@ -188,7 +188,7 @@ export class Combat {
       if (c.alertT > 0) { mark = 33; color = COLOR.DANGER; }
       else if (!c.awake && c.aware > 0.08) { mark = 63; color = c.aware > 0.6 ? COLOR.DANGER : c.aware > 0.3 ? COLOR.INK : COLOR.SOFT; }
       else if (c.asleep) { mark = Math.floor(this.game.time * 1.2 + ent.id) % 2 ? 122 : 90; } // z Z
-      if (!mark) continue;
+      if (!mark || ent._hiddenWith) continue; // (not over a far-off island's drawing)
       const t = ent.body.translation();
       const at = view.project({ x: t.x, y: t.y + (c.def.top ?? c.def.eye + 0.45), z: t.z });
       if (!at) continue;
