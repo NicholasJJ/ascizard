@@ -1,0 +1,26 @@
+# What the peddler says in the wizard's head once they're aboard the ship at the
+# end of the escape (escape.js puts it up; page/Popup.js draws it). A first
+# draft, in his voice as best I could: reword it as you like.
+#
+# who: is the line over the box. Blank lines split paragraphs; --- starts a page.
+# (This folder isn't read as character scripts: dialogue/*.txt are.)
+
+who: the peddler, in your head
+
+Psst. Kid. Don't look around, I'm not on the boat. I'm in your head. Telepathy, it's a whole thing, I'm still sick, I didn't want to shout.
+
+You got out! I'm proud of ya. Have a present: time slow. When you're writing on the world (E), everything else goes at half speed. Makes it a lot easier to hit the stuff that won't hold still.
+---
+Catch is, it's in your cave. Have a look (F). There's a new chamber in there, off to the left, and in it a source of bar.
+
+Bar's like foo. Falls like foo, pools like foo, but it's got a little sparkle to it: the *.
+
+Dig it a way to a sink. The hole down to your jar counts, so does any of your cups. For as long as bar is getting there, time slow is yours. Stop it getting there and the power fades.
+---
+And here's the good bit: whatever sink the bar lands in takes it like it was foo. Down the hole, it's foo in the jar to spend. Into your hp cup, more hp. Into magic, more magic. You get the idea.
+
+Every new power you find out there opens up another chamber, with another kind of bar in it. So where you send each bar, and every pocket of foo, is what you can do AND how strong you are doing it.
+---
+Yes, it's complicated. Nobody said magic was easy.
+
+Off you go. Treasure. Dragon. You know the drill.

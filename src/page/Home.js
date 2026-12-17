@@ -22,6 +22,12 @@
 // in the cell is placed (level/cell.js) so that it lines up with the hole in
 // the cave's floor, and the two are seen to be the same hole.
 //
+// The rest of the game carries the same save: on the ship and on every island
+// there is no cell, no jar to watch and no peddler at the wall (site is null),
+// but the cave goes on running, its foo is counted into the jar, its cups set
+// the wizard's stats, and [ cave ] opens it as here. Upgrades won out there
+// (award()) open chambers of bar in it (abilities.js).
+//
 // Cheats, in the address (each is taken off again once used, so a reload
 // carries on from the save):
 //   ?reset      start over
@@ -37,6 +43,7 @@ import { CaveScreen } from './CaveScreen.js';
 import { MapScreen } from './MapScreen.js';
 import { TextGrid } from './TextGrid.js';
 import { STATS, statsFromRates } from './stats.js';
+import { ABILITIES, ABILITY, wonFlag } from './abilities.js';
 
 const SAVE_KEY = 'ascizard.home.1';
 const SAVE_EVERY = 5;
@@ -59,7 +66,7 @@ const STAGES = {
   eyes: 'eyes bought: the cell can be seen',
   cave: 'a bigger jar and the cave button',
   dug: 'both basins dug through to the jar',
-  cups: 'all three stat cups fed, the biggest jar, and enough foo for legs',
+  cups: 'all three stat cups fed (cave.js solve()), the biggest jar, and enough foo for legs',
   legs: 'legs bought: free to walk, still locked in',
   out: 'holding the map, standing in the passage outside the cell',
 };
@@ -70,7 +77,10 @@ export class Home {
     return new URLSearchParams(location.search).get('home') !== 'off';
   }
 
-  /** @param site what level/cell.js built: { frame, peddler, knockAt, jar: { u, y }, spout: { u, y, v }, stand, outside } */
+  /**
+   * @param site what level/cell.js built: { frame, peddler, knockAt, jar: { u, y }, spout: { u, y, v }, stand, outside },
+   *   or null away from the prison: the cave and the stats, and nothing else
+   */
   constructor(game, site) {
     this.game = game;
     this.site = site;
@@ -98,7 +108,7 @@ export class Home {
     this.load();
     this.screen = new CaveScreen({ econ: this.econ, cave: this.cave });
     this.map = new MapScreen();
-    site.peddler.respond = (topic, lines, said) => this.respond(topic, lines, said);
+    if (site) site.peddler.respond = (topic, lines, said) => this.respond(topic, lines, said);
     if (at !== null) this.skipTo(at);
     if (foo !== null && Number.isFinite(+foo)) this.econ.foo = Math.max(0, Math.min(this.econ.capacity, Math.floor(+foo)));
     if (query.has('reset') || at !== null || foo !== null) {
@@ -107,7 +117,7 @@ export class Home {
       history.replaceState(null, '', `${location.pathname}${[...query].length ? `?${query}` : ''}`);
       this.save();
     }
-    this.buildJar();
+    if (site) this.buildJar();
     if (this.rooted) {
       // rooted: square on to the wall, and all there is to do is type
       game.player.moveTo(site.stand);
@@ -119,10 +129,10 @@ export class Home {
     this.bind();
   }
 
-  get eyes() { return this.econ.owned.eyes > 0; }
+  get eyes() { return !this.site || this.econ.owned.eyes > 0; }
   get legs() { return this.econ.owned.legs > 0; }
-  /** No legs yet: the game won't let go of the view. */
-  get rooted() { return !this.legs; }
+  /** No legs yet: the game won't let go of the view. (Only ever in the cell: anywhere else, you got there.) */
+  get rooted() { return !!this.site && !this.legs; }
   get inCave() { return this.game.mode === 'cave'; }
   get stats() { return statsFromRates(this.cave.rates()); }
 
@@ -153,7 +163,8 @@ export class Home {
   load() {
     let data = null;
     try { data = JSON.parse(this.storage?.getItem(SAVE_KEY) ?? 'null'); } catch { /* a save that can't be read is the same as none */ }
-    this.cave = new Cave(data?.cave);
+    const unlocked = ABILITIES.filter((a) => data?.flags?.includes(wonFlag(a.id))).map((a) => a.id);
+    this.cave = new Cave(data?.cave, unlocked);
     if (!data) return;
     this.econ.load(data.econ ?? {});
     for (const f of data.flags ?? []) this.flags.add(f);
@@ -178,26 +189,19 @@ export class Home {
       // the two short digs that let the basins down to the jar
       flags.add('seen-cave');
       own('jar', 2);
-      cave.erase(26, 55, 35, 55);
-      cave.erase(55, 24, 69, 24);
+      cave.solve('basins');
       settle(20);
       econ.foo = 100;
     }
     if (reached('cups')) {
-      // each spring dug down to its cup, with the slab of stone between slid aside
-      for (const x of [48, 68, 88]) {
-        cave.erase(x, 64, x, 67);
-        cave.erase(x + 11, 68, x + 11, 68);
-        settle(1);
-        cave.slide(cave.planSlide(x, 68, x, 68, 1), 1);
-        cave.erase(x, 69, x, 72);
-      }
+      // each spring got to its cup: a bridge over the gap, a ramp at the foot of the slope, a V out of the bowl
+      for (const part of ['gap', 'slope', 'bowl']) cave.solve(part);
       settle(40);
       own('jar', 4);
       econ.foo = econ.capacity;
     }
     if (reached('legs')) own('legs');
-    if (reached('out')) {
+    if (reached('out') && site) {
       flags.add('has-map');
       game.player.moveTo(site.outside);
       game.player.yaw = site.frame.yaw + Math.PI; // looking back at the cell
@@ -341,7 +345,7 @@ export class Home {
 
   bought(id) {
     const { game } = this;
-    if (id === 'jar') this.buildJar();
+    if (id === 'jar' && this.site) this.buildJar();
     if (id === 'legs') {
       this.applyStats(true);
       game.say('You can walk, and your magic reaches the world. Esc lets go of the words: WASD walks, the mouse looks, E writes again.', 14);
@@ -352,6 +356,7 @@ export class Home {
   /** The wizard is as strong as the cups in the cave are fed. `fresh`: also fill hp and magic up. */
   applyStats(fresh = false) {
     const { combat } = this.game;
+    if (!this.site && !this.econ.owned.cave) return; // (a place tried on its own, with no game saved: as it comes)
     const s = this.stats;
     // when a maximum moves, what is in the pool moves with it, so a cup that
     // falters for a moment and recovers costs nothing
@@ -374,6 +379,23 @@ export class Home {
     d.x /= len; d.y /= len; d.z /= len;
     const hit = world.physics.castRay(new world.R.Ray(eye, d), len, true, undefined, QUERY_SOLID);
     return !hit || world.entOf(hit.collider) === peddler;
+  }
+
+  // ---- upgrades and abilities (abilities.js) --------------------------------------
+
+  /** Has this upgrade been won (its chamber in the cave open)? */
+  won(id) { return this.flags.has(wonFlag(id)); }
+
+  /** Is the ability the wizard's just now: is bar from its source reaching a sink? */
+  has(id) { return this.won(id) && this.cave.abilityRate(id) > 0; }
+
+  /** An upgrade is won: open its chamber in the cave. Returns whether it is new. */
+  award(id) {
+    if (!ABILITY[id] || this.won(id)) return false;
+    this.flags.add(wonFlag(id));
+    this.cave.unlock(id);
+    this.save();
+    return true;
   }
 
   // ---- the cave button ----------------------------------------------------------
@@ -470,7 +492,7 @@ export class Home {
     window.addEventListener('mouseup', () => { if (digging()) this.screen.mouseUp(); });
     window.addEventListener('wheel', (e) => {
       if (!digging()) return;
-      this.screen.wheel(e.deltaY);
+      this.screen.wheel(e.deltaY, e.deltaX, e.shiftKey);
       e.preventDefault();
     }, { passive: false });
     window.addEventListener('beforeunload', () => this.save());
@@ -491,17 +513,20 @@ export class Home {
     if ((this.saveT -= dt) <= 0) { this.saveT = SAVE_EVERY; this.save(); }
     if (econ.full) flags.add('seen-full');
     if (econ.earned >= KNOCK_AT) flags.add('knocked');
-    site.peddler.talk = flags.has('knocked') ? 'peddler' : undefined; // no one is there until the knock
-    // He is a voice at the hole for as long as the wizard is on this side of the wall and can't see him, legs or
-    // no legs: his words must not jump when the view comes loose.
-    site.peddler.voiceAt = this.rooted || !this.seesPeddler() ? site.knockAt : null;
-    if (game.dialogue.partner === site.peddler) flags.add('peddler-met');
+    if (site) {
+      site.peddler.talk = flags.has('knocked') ? 'peddler' : undefined; // no one is there until the knock
+      // He is a voice at the hole for as long as the wizard is on this side of the wall and can't see him, legs or
+      // no legs: his words must not jump when the view comes loose.
+      site.peddler.voiceAt = this.rooted || !this.seesPeddler() ? site.knockAt : null;
+      if (game.dialogue.partner === site.peddler) flags.add('peddler-met');
+    }
     this.applyStats();
 
     const dropped = cave.take();
+    if (!site) for (let n = dropped; n > 0; n--) econ.catch(); // (no jar to watch it land in: it is counted)
     if (this.inCave) {
       // the cell stands still while the cave is being looked at: foo is counted, not dropped
-      for (let n = dropped; n > 0; n--) econ.catch();
+      if (site) for (let n = dropped; n > 0; n--) econ.catch();
       if (this.panel === 'map') {
         this.map.draw(game.screen, game.player.position, this.time, flags);
       } else {
@@ -520,6 +545,7 @@ export class Home {
       game.screen.draw();
       return true;
     }
+    if (!site) return false;
     const { u, y, v } = site.spout;
     for (let n = 0; n < dropped; n++) {
       if (this.orbs.length >= MAX_ORBS) econ.catch();
@@ -550,6 +576,9 @@ export class Home {
       lines.push(['', 0]);
       for (const s of STATS) lines.push([`${s.label}: ${stats[s.id]}`, COLOR.INK]);
     }
+    const won = ABILITIES.filter((a) => this.won(a.id));
+    if (won.length) lines.push(['', 0]);
+    for (const a of won) lines.push([`${a.name}: ${this.has(a.id) ? 'yours' : 'no bar reaching a sink'}`, this.has(a.id) ? COLOR.BAR : COLOR.SOFT]);
     if (flags.has('has-map')) {
       lines.push(['', 0]);
       lines.push(['You carry a map.', COLOR.INK]);
@@ -561,6 +590,7 @@ export class Home {
   overlay() {
     const { game, flags, site } = this;
     const { screen, view } = game;
+    if (!site && !this.econ.owned.cave) { game.keepClear = null; return; } // (a place tried on its own, with no game saved: nothing to say)
     if (!this.eyes) screen.clearRows(0, VIEW_ROWS - 1); // no eyes: nothing to see but words
 
     const lines = this.story();
@@ -579,7 +609,7 @@ export class Home {
     // speech bubbles keep off all this (see dialogue/Dialogue.js)
     game.keepClear = [{ c0: 0, r0: 0, c1: TEXT_C + 1 + Math.max(...lines.map(([text]) => text.length), 10), r1: r }];
 
-    if (flags.has('knocked') && !flags.has('peddler-met') && this.time % 3 < 1.5) {
+    if (site && flags.has('knocked') && !flags.has('peddler-met') && this.time % 3 < 1.5) {
       const at = view.project(site.knockAt);
       if (at) screen.write(Math.round(at.c) - 5, Math.max(0, Math.round(at.r) - 2), 'knock knock', COLOR.VOICE);
     }

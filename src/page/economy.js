@@ -27,6 +27,8 @@ export const DIG_COST = 3;
 export const STONE_COST = 50;
 /** Foo for each character of dirt or stone moved by an indent. */
 export const SLIDE_COST = 1;
+/** Foo for each character of dirt typed into the cave (a bridge, a ramp). */
+export const PLACE_COST = 4;
 
 export class Economy {
   constructor(saved = null) {

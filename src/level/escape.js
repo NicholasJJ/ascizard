@@ -22,7 +22,9 @@
 //   the way out    a cave mouth on a ledge, a dragon going over (see overworld.js),
 //                  and a path down to a cove where the goblins' ship lies at a
 //                  jetty with nobody aboard (harbour.js). Take her: the chart on
-//                  her quarterdeck has the islands on it (aboard.js)
+//                  her quarterdeck has the islands on it (aboard.js). Getting
+//                  aboard is getting out: it wins the first upgrade, time slow
+//                  (page/abilities.js), and the peddler explains it in your head
 //
 // North is up the page and -z in the world. The world's origin is where the
 // wizard stands in the cell, east-west; the cave mouth is at z = 0.
@@ -47,6 +49,8 @@ import { loadArt } from './art.js';
 import LAYOUT from './escape.layout.json';
 import ART from './escape.art.json?url';
 import { COLOR } from '../config.js';
+import { Popup, parsePopup } from '../page/Popup.js';
+import TELEPATHY from '../../dialogue/popups/peddler-ship.txt?raw';
 
 const TILE = LAYOUT.tile;
 const LOW = 3.2; // ceiling of passages and small rooms
@@ -253,7 +257,7 @@ export async function buildEscape(world, game) {
     [(p) => p.z < -2, () => dragonFlyover(world, game, { away: true })],
     [(p) => p.z < -15, () => game.say('Below the ledge a path goes down between the cliffs to a cove. There is a jetty, and at the end of it a ship, with nobody on deck. Past the mouth of the cove there is nothing but the sea.', 14)],
     [(p) => p.z < JETTY.z0 + 1 && Math.abs(p.x - JETTY.x) < 4, () => game.say('Nobody on the jetty. Nobody comes to stop you. Her plank is down.', 6)],
-    [() => moor.vessel.holds(), () => game.say('Nobody comes up on deck. Nobody shouts. She is yours, then. Behind the wheel there is a table, and a chart rolled up on it.', 10)],
+    [() => moor.vessel.holds(), () => { game.say('Nobody comes up on deck. Nobody shouts. She is yours, then. Behind the wheel there is a table, and a chart rolled up on it.', 10); if (game.home?.award('slow')) aboardT = 3; }],
   ];
   // Out of doors everything is drawn by the light of the sun on the sea; in the mountain there isn't any.
   let out = null;
@@ -268,6 +272,17 @@ export async function buildEscape(world, game) {
   const wade = paddling(game, (x, z, y) => (z > -40 || y > WATER + 0.3 ? -1 : WATER - ground(x, z)));
   // the goblins' ship, at the end of the jetty: yours now
   const moor = berth(world, game, { sea, berth: dock, here: PRISON });
+  // ...and a little after you are aboard, the peddler, in your head (dialogue/popups/peddler-ship.txt)
+  let aboardT = 0;
+  const telepathy = (dt) => {
+    if (aboardT <= 0 || (aboardT -= dt) > 0 || game.menu) return;
+    aboardT = 0;
+    if (document.pointerLockElement) document.exitPointerLock();
+    game.menu = new Popup(parsePopup(TELEPATHY), () => {
+      game.menu = null;
+      game.say('Time slow is waiting in the cave (F), behind a chamber that was not open before. Dig its bar down to the hole, or to a cup.', 12);
+    });
+  };
 
   floor.update = (ent, dt) => {
     if (game.home?.rooted) return; // the opening is still going on in the cell: nothing out here has started
@@ -275,6 +290,7 @@ export async function buildEscape(world, game) {
     if (!game.home && home.blind) { world.remove(home.blind); home.blind = null; }
     post(dt);
     mess(dt);
+    telepathy(dt);
     const p = game.player.position;
     outdoors(p.z);
     wade();

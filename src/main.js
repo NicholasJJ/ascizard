@@ -90,8 +90,8 @@ class Game {
     this.start = info.start ?? { x: 0, y: 0, z: 0 };
     this.player = new Player(this.world, this.camera, this.start, info.yaw ?? 0);
     this.player.look(0, info.pitch ?? 0);
-    // the house: the foo economy, the shop and the cave button
-    this.home = info.home && Home.wanted() ? new Home(this, info.home) : null;
+    // the foo economy and the cave button, everywhere; in the prison's cell (info.home), the opening with its shop
+    this.home = Home.wanted() ? new Home(this, info.home ?? null) : null;
     this.bind();
     arrive(this);
     this.say(info.intro ?? 'You know two spells of un-writing: erase and indent. Find glyphs to write with.', 9);
@@ -236,15 +236,25 @@ class Game {
     requestAnimationFrame((t) => this.frame(t));
   }
 
-  advance(dt) {
+  /**
+   * How fast the world goes just now: 0 while something holds it still (a popup), and half speed while
+   * writing with time slow (page/abilities.js). The words, the cave and looking about keep to real time.
+   */
+  get pace() {
+    if (this.menu?.pauses) return 0;
+    return this.mode === 'edit' && this.home?.has('slow') ? 0.5 : 1;
+  }
+
+  advance(realDt) {
+    const dt = realDt * this.pace; // (the world's time, from here on)
     this.time += dt;
-    this.msgT -= dt;
-    if (this.home?.advance(dt)) return; // the cave is the whole screen while it is open
+    this.msgT -= realDt;
+    if (this.home?.advance(realDt)) return; // the cave is the whole screen while it is open
     if (this.mode === 'walk' && !this.menu) {
       const k = this.keys;
       const turn = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0);
       const tilt = (k.has('ArrowUp') ? 1 : 0) - (k.has('ArrowDown') ? 1 : 0);
-      if (turn || tilt) this.player.look(turn * 1.9 * dt, tilt * 1.2 * dt);
+      if (turn || tilt) this.player.look(turn * 1.9 * realDt, tilt * 1.2 * realDt);
     }
     this.acc += dt;
     let steps = 0;
@@ -261,7 +271,7 @@ class Game {
     this.world.sync();
     this.player.updateCamera();
     if (this.shake > 0.01) {
-      this.shake *= Math.max(0, 1 - 3 * dt);
+      this.shake *= Math.max(0, 1 - 3 * realDt);
       const k = this.shake * 0.05, t = this.time;
       this.camera.rotation.x += k * Math.sin(t * 47);
       this.camera.rotation.z += k * Math.sin(t * 39 + 1);
@@ -270,18 +280,18 @@ class Game {
     this.view.render();
     // Edits still in their coyote time are drawn as plain text over the view;
     // once it runs out the world is changed and re-rendered to match.
-    if (this.spells.update(dt)) this.view.render();
+    if (this.spells.update(realDt)) this.view.render();
     this.home?.overlay(); // the words that are always there
     this.spells.overlay(this.screen);
     this.fx.overlay(this.screen);
     this.combat.overlay(this.screen);
     if (this.combat.flash > 0) this.wince();
     this.price();
-    this.dialogue.update(dt);
+    this.dialogue.update(realDt);
     for (const draw of this.drawn) draw(this.screen, dt);
     this.dialogue.overlay(this.screen);
-    this.menu?.overlay(this.screen, dt);
-    this.wave?.overlay(this.screen, dt);
+    this.menu?.overlay(this.screen, realDt);
+    this.wave?.overlay(this.screen, realDt);
     this.drawHud();
     this.editor.overlay(this.screen, this.time);
     this.screen.draw();
@@ -322,7 +332,8 @@ class Game {
       const k = Math.max(0, Math.min(n, Math.round((v / max) * n)));
       return `[${'='.repeat(k)}${'-'.repeat(n - k)}]`;
     };
-    put(`[${this.mode === 'walk' && this.player.sneaking ? 'SNEAK' : this.mode.toUpperCase()}] `);
+    const slowed = this.mode === 'edit' && this.pace === 0.5;
+    put(`[${this.mode === 'walk' && this.player.sneaking ? 'SNEAK' : slowed ? 'EDIT, SLOWED' : this.mode.toUpperCase()}] `, slowed ? COLOR.BAR : COLOR.INK);
     put(`HP ${bar(combat.hp, combat.maxHp)} ${String(Math.max(0, Math.ceil(combat.hp))).padStart(2)}`, COLOR.DANGER);
     put(`  MP ${bar(combat.magic, combat.maxMagic)} ${String(Math.floor(combat.magic)).padStart(2)}`, COLOR.WATER);
     put(`  glyphs: ${this.glyphs.size ? [...this.glyphs].join(' ') : '(none yet)'}`);
