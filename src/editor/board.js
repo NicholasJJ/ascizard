@@ -6,7 +6,7 @@
 import { NOTES, AREAS, INK, RED, SOFT, DIM, BLUE, MONO } from './Sketch.js';
 import { h, toast } from './ui.js';
 import { tidy } from './format.js';
-import { Cave, EMPTY, ROCK, BEDROCK, FOO, HOLD, SOURCE, SINK, STONE, CAVE_W, CAVE_H, HOLE_X, TICK } from '../page/cave.js';
+import { Cave, EMPTY, ROCK, BEDROCK, FOO, HOLD, SOURCE, SINK, STONE, CAVE_W, CAVE_H, HOLE_X, HOLE_R, TICK } from '../page/cave.js';
 import { STATS } from '../page/stats.js';
 import { PALETTE } from '../config.js';
 
@@ -97,7 +97,7 @@ export const board = {
 
   blank() {
     const cells = Array.from({ length: CAVE_H }, (_, y) => Array.from({ length: CAVE_W }, (_, x) => this.filler(x, y, CAVE_W, CAVE_H)));
-    cells[CAVE_H - 1][HOLE_X] = ' ';
+    for (let x = HOLE_X - HOLE_R; x <= HOLE_X + HOLE_R; x++) cells[CAVE_H - 1][x] = ' ';
     return { name: '', about: '', kinds: structuredClone(KINDS), cells, lists: { sources: [], cups: [], areas: [], notes: [] } };
   },
   seeds: [['open the current cave', () => {
@@ -147,7 +147,7 @@ export const board = {
   where(doc, p, k) {
     const x = Math.floor(p.x), y = Math.floor(p.y);
     const edge = k?.name === 'open' ? (y === doc.cells.length - 1 ? '   a hole: foo that gets here is caught' : x === 0 || x === doc.cells[0].length - 1 ? '   a drain: foo that gets here is lost' : '') : '';
-    return `column ${x}, row ${y}   ${k?.name ?? ''}${edge}${x === HOLE_X ? '   (the jar stands under this column)' : ''}`;
+    return `column ${x}, row ${y}   ${k?.name ?? ''}${edge}${Math.abs(x - HOLE_X) <= HOLE_R ? '   (the jar stands under this column)' : ''}`;
   },
 
   /** The board has been edited (or an edit undone): whatever was running on the old one is over. */
@@ -293,7 +293,7 @@ export const board = {
     const x = s.px(HOLE_X + 0.5), y = s.py(last + 1);
     s.tag(ctx, '|_| the jar', x - 10, y + 12, { color: BLUE });
     const open = s.doc.cells;
-    for (let c = 0; c < s.cols; c++) if (open[last][c] === ' ' && c !== HOLE_X) s.tag(ctx, 'v', s.px(c + 0.5), y + 12, { color: BLUE, align: 'center', back: null });
+    for (let c = 0; c < s.cols; c++) if (open[last][c] === ' ' && Math.abs(c - HOLE_X) > HOLE_R) s.tag(ctx, 'v', s.px(c + 0.5), y + 12, { color: BLUE, align: 'center', back: null });
     for (const [c, side] of [[0, -1], [s.cols - 1, 1]]) {
       for (let r = 0; r < last; r++) if (open[r][c] === ' ' && open[r - 1]?.[c] !== ' ') s.tag(ctx, 'drain', side < 0 ? s.px(0) - 40 : s.px(s.cols) + 8, s.py(r + 0.5), { color: RED });
     }

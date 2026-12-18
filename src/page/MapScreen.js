@@ -8,7 +8,7 @@ const TOP = 3, MAP_ROWS = ROWS - 6; // rows of the screen the land is drawn on
 const X0 = -700, PER_COL = 1400 / COLS; // metres: the west edge, and one column
 const PER_ROW = PER_COL * 2; // a character is twice as tall as it is wide
 const Z0 = -700; // the north edge
-const BACK = '[ back ]';
+const BACK = '[ back (Esc) ]';
 const far = (x, z, p) => Math.hypot(x - p.x, z - p.z);
 
 export class MapScreen {

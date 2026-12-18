@@ -41,7 +41,8 @@ export const EMPTY = 0, ROCK = 1, BEDROCK = 2, FOO = 3, HOLD = 4, SOURCE = 5, SI
 const FLOWS = (v) => v === FOO || v === BAR; // (what falls and pools)
 export const CAVE_W = COLS * 3;
 export const CAVE_H = 64;
-export const HOLE_X = 24; // the column of the hole in the floor: the jar stands under it
+export const HOLE_X = 24; // the middle column of the hole in the floor: the jar stands under it
+export const HOLE_R = 3; // and how far it reaches each side: seven wide, wider than the shaft above, so it never backs up
 export const TICK = 1 / 22; // seconds per step: foo falls at most 22 rows a second
 /** An erased cell stays blank but solid this long before the cave reacts ("coyote time", as in the 3D game). */
 export const COYOTE_TIME = 0.5;
@@ -155,7 +156,7 @@ export class Cave {
     const S = L.shaft;
     set(S.x0, S.y0, S.x1, S.y1, EMPTY);
     set(HOLE_X - 5, S.y1 + 1, HOLE_X + 5, h - 2, EMPTY);
-    cells[(h - 1) * w + HOLE_X] = EMPTY;
+    set(HOLE_X - HOLE_R, h - 1, HOLE_X + HOLE_R, h - 1, EMPTY);
     source(HOLE_X, S.y0 - 1, 1);
     // the near basin, ten characters of rock from the shaft, overflowing over its right lip into a pit
     const N = L.near;

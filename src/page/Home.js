@@ -54,6 +54,9 @@ const JAR_THICK = 0.02;
 const MAX_ORBS = 200; // falling, piled and spilt together; past that foo is just counted
 const TEXT_C = 2;
 const ASKS_PRICE = /\b(how much|price|cost|what does|what do)\b/i;
+/** The keys that put each screen up (out of typing): pressed again, or Esc, they take it down. */
+const SHORTCUTS = { KeyF: 'cave', KeyM: 'map' };
+const SHORTCUT_OF = Object.fromEntries(Object.entries(SHORTCUTS).map(([code, panel]) => [panel, code.slice(3)]));
 const SLIDE_TIME = 0.5; // seconds the cave takes to slide in or out
 
 /**
@@ -404,7 +407,7 @@ export class Home {
   open(panel) {
     const { game } = this;
     if (this.inCave) return;
-    if (panel === 'cave' ? !this.econ.owned.cave : !this.flags.has('has-map')) return;
+    if (!this.can(panel)) return;
     game.spells.commit();
     game.dialogue.send();
     this.before = game.mode;
@@ -418,6 +421,18 @@ export class Home {
     game.mode = 'cave';
     if (panel === 'cave') this.flags.add('seen-cave');
   }
+
+  /** From one screen straight to another, with no slide. */
+  swap(panel) {
+    if (!this.inCave || panel === this.panel || !this.can(panel)) return;
+    if (this.panel === 'cave' && this.slide?.dir < 0) return; // (on its way out already)
+    this.panel = panel;
+    this.slide = null;
+    if (panel === 'cave') this.flags.add('seen-cave');
+  }
+
+  /** Whether that screen is there to be put up yet. */
+  can(panel) { return panel === 'cave' ? !!this.econ.owned.cave : this.flags.has('has-map'); }
 
   /** Put it away again. */
   close() {
@@ -465,16 +480,17 @@ export class Home {
     const cell = (e) => game.screen.cellAt(e.clientX, e.clientY);
     window.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey) return;
+      const to = SHORTCUTS[e.code];
       if (this.inCave) {
-        if (e.key === 'Escape' || (this.panel === 'map' && e.code === 'KeyM')) this.close();
+        // Esc, or the key that brought this screen up, goes back; another screen's key goes straight there
+        if (e.key === 'Escape' || (to === this.panel && !e.repeat)) this.close();
+        else if (to && !e.repeat) this.swap(to);
         else if (this.slide || this.panel !== 'cave' || !this.screen.key(e)) return;
         e.preventDefault();
       } else if (game.menu) {
         // (the chart is up: it has the keyboard)
-      } else if (game.mode === 'walk' && e.code === 'KeyF' && !game.usable?.()) {
-        this.open('cave');
-      } else if (game.mode === 'walk' && e.code === 'KeyM') {
-        this.open('map');
+      } else if (game.mode === 'walk' && to && !e.repeat && !(to === 'cave' && game.usable?.())) {
+        this.open(to);
       }
     });
     game.canvas.addEventListener('mousedown', (e) => {
@@ -601,11 +617,12 @@ export class Home {
     let r = 2 + lines.length;
     const button = (name, key, open) => {
       label(r, name, COLOR.INK);
-      if (!this.rooted) screen.write(TEXT_C + name.length + 1, r, `(${key}) `, COLOR.SOFT);
+      // (dim while typing, when the key goes into the words instead; it works once Esc lets go of them)
+      screen.write(TEXT_C + name.length + 1, r, `(${key}) `, game.mode === 'walk' ? COLOR.SOFT : COLOR.DIM);
       this.buttons.push({ c: TEXT_C, r: r++, w: name.length, open });
     };
-    if (this.econ.owned.cave) button('[ cave ]', 'F', 'cave');
-    if (flags.has('has-map')) button('[ map ]', 'M', 'map');
+    if (this.econ.owned.cave) button('[ cave ]', SHORTCUT_OF.cave, 'cave');
+    if (flags.has('has-map')) button('[ map ]', SHORTCUT_OF.map, 'map');
     // speech bubbles keep off all this (see dialogue/Dialogue.js)
     game.keepClear = [{ c0: 0, r0: 0, c1: TEXT_C + 1 + Math.max(...lines.map(([text]) => text.length), 10), r1: r }];
 

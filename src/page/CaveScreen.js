@@ -16,7 +16,7 @@ const HUD_R = ROWS - 1; // the bottom row is kept for hints
 const VIEW = HUD_R; // rows of cave on screen
 const MAX_TOP = CAVE_H - VIEW;
 const MAX_LEFT = CAVE_W - COLS;
-const BACK = '[ back ]';
+const BACK = '[ back (Esc) ]';
 
 export class CaveScreen {
   constructor({ econ, cave }) {
@@ -182,7 +182,7 @@ export class CaveScreen {
         // with no selection Backspace eats the cell to the left, Delete the one under the caret
         if (!selected && e.key === 'Backspace') {
           if (caret.c === 0) return true;
-          r.x0 = r.x1 = caret.c - 1;
+          r.x0 = r.x1 = this.left + caret.c - 1;
         }
         if (this.erase(r) || !selected) {
           this.anchor = null;
@@ -303,7 +303,9 @@ export class CaveScreen {
 
     if (this.hasSelection) {
       const { x0, y0, x1, y1 } = this.rect;
-      for (let y = y0; y <= y1; y++) screen.inv.fill(1, (y - top) * COLS + x0, (y - top) * COLS + x1 + 1);
+      // (the rect is in the cave's own cells: back to the screen's)
+      const c0 = Math.max(0, x0 - left), c1 = Math.min(COLS - 1, x1 - left);
+      for (let y = y0; y <= y1; y++) if (c0 <= c1) screen.inv.fill(1, (y - top) * COLS + c0, (y - top) * COLS + c1 + 1);
     } else if (this.time % 1 < 0.55) {
       screen.inv[this.caret.r * COLS + this.caret.c] = 1;
     }
