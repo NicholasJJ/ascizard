@@ -1,0 +1,56 @@
+# Old Grisk, in her yard on the north side of the kobold town, by her cellar steps.
+# She sells the sharp delete once the rats are gone (src/level/koboldtown.js does the selling).
+
+name: old Grisk
+
+[hello, hi, hey, morning]
+> hidden
+Eh? A soft-skin. Wipe your feet. Not on me.
+
+[rat, cellar, vermin, squeak, squeaking]
+> sets: rat-quest
+Rats! In my cellar! Hundreds of them. Well. Dozens. Well, one, but there's a lot of rats in it.
+
+They've gone and tied their tails in a knot, the filthy things, and now they think they're royalty. It's wearing my thimble.
+
+You clear them out for me, and I'll sell you something. A better rubbing-out spell. "Delete", your lot call it.
+---
+Down the steps by my door. Mind the king. It bites. All of it bites.
+
+[king, knot, crown, thimble]
+> after: rat
+Cut their tails and they come off it one at a time. Then they come for you one at a time. Better than all at once, I always say.
+
+The knot itself you'll have to cut. Don't be squeamish. I've seen you lot cut a tower down.
+
+[spell, delete, erase, magic, better, sell, buy]
+> needs: !rats-cleared
+> after: rat
+Rats first. Then we'll talk magic.
+
+[spell, delete, erase, magic, better, sell, buy]
+> needs: rats-cleared
+> sell: sharp
+> price: 200
+> quote: Two hundred foo. It's a good spell. It's my grandmother's spell, so it's a very good spell.
+> else: Two hundred foo, and you've {foo}. I'm grateful, not soft.
+> gone: You've got it already. Don't wear it out.
+There. Sharper. It cuts closer, so it costs you less to rub a thing out. A third less, near enough.
+
+Mind, it wants feeding. It'll turn up in that cave of yours, they always do. Bar, you call it. Keep it running, or the edge goes.
+
+[thanks, thank, quiet, cleared, dead, done]
+> needs: rats-cleared
+Quiet as a tomb down there. I'll sleep tonight. First time since spring.
+
+If you're wanting the spell, I've not forgotten. Two hundred foo.
+
+[fort, crag, chieftain, castle]
+That lot up the hill? Ask the elder. I've enough to be getting on with.
+
+[*]
+Eh?
+---
+Speak up, I'm old.
+---
+If it's not rats, I'm not listening.

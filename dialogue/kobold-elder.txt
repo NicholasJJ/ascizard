@@ -1,0 +1,65 @@
+# The elder of the kobold town, by the well in the square.
+# He knows the fort: his grandmothers built it. Hints on the ways in (level/crag.js).
+
+name: the elder
+
+[hello, hi, hey, morning, greetings]
+> hidden
+A wizard. We get one every few winters. They always want the fort.
+
+[fort, crag, castle, keep, cliff]
+> sets: heard-of-fort
+Our grandmothers built that fort. Dug the cellars, cut the steps, laid the drains.
+
+Three summers ago he came over the sea with his spears, and now we pay him to live under our own roof. Well. Under it. Down the hill.
+
+[chieftain, warlord, leader, boss]
+Big. Bigger than a kobold has any business being. He sleeps on the top floor of the keep, next to his chest, with his tail round the chair.
+
+He sleeps heavy. He eats heavy, too.
+
+[chest, gold, treasure, tribute]
+Our tribute's in that chest. Take it and welcome. Just don't bring it back here when they come after you.
+
+[way, ways, inside, sneak, infiltrate, enter, break]
+> after: fort
+There's three ways up. The road, through their camp: don't. The lift at the foot of the cliff. And the old drain, on the west side.
+
+Ask me about the lift, or the drain.
+
+[lift, hoist, platform, rope]
+> after: fort
+They haul their stores up on a lift. A platform at the foot of the cliff, tied down to a ring in a rock, with a great weight hung up top pulling at it.
+
+Cut that rope and it'll go up like a cork. With you on it, if you're on it. Hold on.
+
+[drain, grate, sewer, ledge, west]
+> after: fort
+My grandfather laid the drain. It comes out on a ledge on the west face; there's a slope of fallen rock goes up to it.
+
+The grate's more rust than iron by now. It comes up under the keep, in the cellar, and there's a stair from there up into the hall.
+
+[cellar, powder, keg, kegs]
+> after: drain
+They keep black powder down there now. Kegs of it, with skulls on. I'd not take a torch in, if I were you. Or I would, if I were somewhere else.
+
+[road, camp, gate]
+> after: fort
+The road goes up through their camp, and the camp has more spears in it than I've got teeth. Then the gate. No.
+
+[tower, towers, watchtower, archer]
+Ask the hunter. She's counted every arrow they've ever loosed at her.
+
+[rat, rats, grisk]
+Grisk's on about her rats again, is she? She's not wrong. I've seen it. It's wearing her thimble.
+
+[dragon, wyrm, sky]
+> hidden
+Don't say that word so loud. Something up there listens.
+
+[*]
+Hm.
+---
+We're potters, wizard. Not fighters. Ask me about the fort.
+---
+Yip. As we say.

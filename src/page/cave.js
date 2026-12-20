@@ -202,13 +202,14 @@ export class Cave {
     pit(B.pit[0], B.pit[1], by);
     cup(2, B.cup - 2, B.cup + 2, by);
 
-    // the sealed chambers, and in the open ones a source of bar
+    // the sealed chambers, and in the open ones a source of bar; and the pits in their way
+    for (const a of ABILITIES) if (a.pit) pit(...a.pit);
     ABILITIES.forEach((a, k) => this._chamber(a, k, this.unlocked.has(a.id)));
 
     // boulders scattered through the dirt (the same ones every time), kept
     // clear of open space and of the digs each puzzle is meant to take
     const keep = [[S.x1 + 1, N.dig[1] - 3, N.x0, N.dig[1] + 3], [F.dig[0] - 2, F.dig[1] - 3, F.x0, F.dig[1] + 3], [G.spring[0] - 3, G.pocket[3], G.spring[0] + 3, ry0],
-      [B.pocket[1], B.pocket[2] - 2, B.pit[0], by + 3], ...ABILITIES.map((a) => [a.dig[0] - 2, a.dig[1] - 3, a.dig[2] + 2, a.dig[3] + 3])];
+      [B.pocket[1], B.pocket[2] - 2, B.pit[0], by + 3], ...ABILITIES.flatMap((a) => [a.dig, ...(a.digs ?? []), ...(a.bridge ? [a.bridge] : [])].map((d) => [d[0] - 2, d[1] - 3, d[2] + 2, d[3] + 3]))];
     let seed = 12345;
     const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
     const clear = (x0, y0, x1, y1) => {
@@ -230,7 +231,11 @@ export class Cave {
   solve(part) {
     const L = LAYOUT;
     const ab = ABILITIES.find((a) => a.id === part);
-    if (ab) { this.erase(...ab.dig); return; }
+    if (ab) {
+      for (const d of [ab.dig, ...(ab.digs ?? [])]) this.erase(...d);
+      if (ab.bridge) this.place(...ab.bridge);
+      return;
+    }
     if (part === 'basins') { this.erase(...L.near.dig); this.erase(...L.far.dig); }
     if (part === 'gap') {
       const G = L.gap;

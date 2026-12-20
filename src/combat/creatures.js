@@ -392,6 +392,67 @@ export const SPIDERLING = spiderKind({
   bonus: { leg: 3, abdomen: 8, fangs: 2 },
 });
 
+// ---- rats ---------------------------------------------------------------------------
+
+/**
+ * A rat, nose to +z, standing on 0, its rump at the origin's end: the tail comes
+ * out of it at (0, 0.1 s, 0). `s` = size (1 is a big rat already). Without its
+ * own tail (`tail` false) it is one of the rat king's (ratking.js), whose tail is
+ * a tentacle of the king.
+ */
+export function ratModel(s = 1, tail = true) {
+  const pieces = [
+    part('body', at(ellipsoidPoints(0.12 * s, 0.1 * s, 0.13 * s), 0, 0.11 * s, 0.08 * s)), // (its haunches)
+    part('body', at(ellipsoidPoints(0.1 * s, 0.09 * s, 0.17 * s), 0, 0.12 * s, 0.2 * s)),
+    part('head', at(ellipsoidPoints(0.07 * s, 0.065 * s, 0.1 * s), 0, 0.14 * s, 0.38 * s)),
+    part('head', at(ellipsoidPoints(0.035 * s, 0.035 * s, 0.06 * s), 0, 0.12 * s, 0.47 * s)), // (the snout)
+  ];
+  for (const sx of [-1, 1]) {
+    pieces.push(part('head', at(ellipsoidPoints(0.035 * s, 0.04 * s, 0.014 * s), sx * 0.05 * s, 0.21 * s, 0.34 * s))); // ears
+    pieces.push(part('body', beam([sx * 0.07 * s, 0.1 * s, 0.07 * s], [sx * 0.08 * s, 0, 0.03 * s], 0.035 * s, 0.01))); // back legs
+    pieces.push(part('body', beam([sx * 0.05 * s, 0.1 * s, 0.29 * s], [sx * 0.06 * s, 0, 0.32 * s], 0.03 * s, 0.01))); // front
+  }
+  if (tail) {
+    const path = [[0, 0.1, 0.02], [0, 0.05, -0.18], [0.03, 0.02, -0.36], [0.08, 0.02, -0.52]].map((p) => p.map((v) => v * s));
+    for (let k = 1; k < path.length; k++) pieces.push(part('tail', beam(path[k - 1], path[k], (0.035 - k * 0.006) * s, 0.01)));
+  }
+  return pieces;
+}
+
+const RAT_S = 1.5; // (cellar rats: the size of a small dog)
+
+/** A rat: quick, fragile, and not alone. Its bite is nothing much; it is that there are so many. */
+export const RAT = {
+  kind: 'rat',
+  model: () => ratModel(RAT_S),
+  icons: [['~(__)<'], ['~r'], ['r']],
+  hp: 6,
+  toughness: 520,
+  partTough: { tail: 0.6 },
+  core: ['body'],
+  flammable: 0.9,
+  sight: 9,
+  fov: 3,
+  hearing: 1.8,
+  eye: 0.22 * RAT_S,
+  top: 0.32 * RAT_S,
+  shouts: ['Squeak!', 'Skree!', 'Chitter chitter!'],
+  speed: 3.6,
+  standoff: 2,
+  lunge: 2.6,
+  attack: { reach: 0.85, damage: 1, windup: 0.35, rest: 2.2, text: 'A rat bites your ankle.' },
+  limbs: { head: { vital: true }, tail: { bonus: 1, keep: 0.4 } },
+  vitalText: () => 'The rat loses its head.',
+  adapt(c) {
+    if (c.limbs.tail.lost && !c.noTail) { c.noTail = true; return 'Its tail drops off. The rat does not seem to mind.'; }
+    return '';
+  },
+  chunkName(chunk) {
+    const p = mainPart(chunk);
+    return p === 'tail' ? "a rat's tail" : p === 'head' ? "a rat's head" : 'a piece of rat';
+  },
+};
+
 /** The part most of a chunk is made of. */
 function mainPart(ent) {
   const vol = {};

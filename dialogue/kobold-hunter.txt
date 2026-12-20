@@ -1,0 +1,33 @@
+# The hunter, on the west side of the square. She knows the forest and the watchtowers.
+
+name: the hunter
+
+[hello, hi, hey, morning]
+> hidden
+Quietly. You walk like a cart.
+
+[tower, towers, watchtower, archer, arrow]
+Three towers in the trees, with an archer on each. They see a long way, and they don't come down.
+
+But a tower stands on four wooden legs, and wood cuts. Bring it down and whoever's on top comes down too. It's loud, mind. Everyone in earshot comes to look.
+
+[sneak, quiet, crouch, hide, stealth]
+Crouch, and keep to the trees. C, your sort call it? Never mind.
+
+They see you across open ground. They don't see through blossom.
+
+[tree, trees, forest, blossom, cherry]
+Blossom all year here. It's the soil. Or the magic. Or both, the elder says, which means he doesn't know.
+
+[fort, crag, way, ways]
+I go round the fort, not in it. Ask the elder about the ways in. He'll tell you twice.
+
+[rat, rats, grisk]
+I offered to clear Grisk's cellar. She said I'd scare them. That's the point, Grisk.
+
+[*]
+Shh.
+---
+Mm.
+---
+You're still talking.

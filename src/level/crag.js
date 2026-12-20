@@ -30,6 +30,9 @@
 //                  along the west wall, and the keep: hall, armoury, and at the
 //                  top, the strongroom, where the warlord sleeps with the war chest
 //   the getting away   take the chest and run for the ship (level/finale.js)
+//   the town       off the path from the jetty, east across the meadow: the kobolds who were here
+//                  first, who know the ways in; and under old Grisk's yard, her cellar of rats,
+//                  with the rat king in it (level/koboldtown.js)
 //
 // The rock is modelled in Blender (art/crag.py); everything else is made here.
 // North is -z, x is east, y is up; the sea is at y = 0 and the rock's top at TOP.
@@ -48,6 +51,7 @@ import { addSea } from '../world/sea.js';
 import ART from './crag.art.json?url';
 import { COLOR } from '../config.js';
 import { plantCherry, addBloom, CHERRY_OUTLINE, CHERRY_FILLED } from './bloom.js';
+import { buildTown, townHeight, townSurface, inCellar, TOWN_CLEAR, LANE } from './koboldtown.js';
 
 export const ID = 'the-crag';
 export const TOP = 80, LEDGE = 42, CELLAR = 57; // (art/crag.py)
@@ -78,6 +82,7 @@ const TOWERS = [{ x: 26, z: 50, yaw: 2.6 }, { x: -50, z: 6, yaw: 3.3 }, { x: 56,
 const PATHS = [
   [[-30, 118], [-22, 96], [-4, 66], [16, 36], [40, 10], [64, -8], [84, -18], [88, -44], [87, -74], [86, -90], [85, -112], [82, -134], [66, -141], [46, -134], [32, -126]],
   [[-4, 66], [-8, 30], [-4, 0], [0, -30], [1, -60]],
+  LANE, // (to the kobolds' town: level/koboldtown.js)
 ];
 // The kobolds' road climbs a long spur of ground, round the east side of the crag: up from the forest at a steady
 // slope to their camp, level through it, and up again at the same slope to the top. (Points of PATHS[0]:)
@@ -133,7 +138,9 @@ function height(x, z) {
   // the landing at the foot of the hoist: trodden flat
   h = lerp(h, FLOOR, 1 - smoothstep(6, 14, Math.hypot(x - HOIST.x, (z - HOIST.z) * 0.8)));
   // the camp's terrace, and the path: a little worn down
-  return h - 0.25 * (1 - smoothstep(1.5, 3.5, pathDist(x, z)));
+  h -= 0.25 * (1 - smoothstep(1.5, 3.5, pathDist(x, z)));
+  // the town: level round its square, and the cellar under Grisk's yard
+  return townHeight(x, z, h);
 }
 
 // ---- pieces -----------------------------------------------------------------------------------
@@ -265,7 +272,7 @@ export async function buildCrag(world, game) {
   // ---- the land and the sea ----
   const terrain = world.addTerrain({
     name: 'the ground', size: 640, segments: 320, height,
-    surface: (x, z) => (height(x, z) < 1.8 ? 2 : pathDist(x, z) < 2.2 || Math.hypot(x - HOIST.x, z - HOIST.z) < 9 ? 1 : 0),
+    surface: (x, z) => townSurface(x, z) ?? (height(x, z) < 1.8 ? 2 : pathDist(x, z) < 2.2 || Math.hypot(x - HOIST.x, z - HOIST.z) < 9 ? 1 : 0),
   });
   const H = (x, z) => terrain.heightAt(x, z);
   const seaOpts = { level: 0, sun: [0.3, 0.9, 0.45], terrain, size: 640 };
@@ -296,7 +303,7 @@ export async function buildCrag(world, game) {
   // ---- the forest ----
   const trees = [], crowns = [], bloom = !q.has('pines');
   const PINE_ICONS = sprites(q.get('sprites'), PINE_OUTLINE, PINE_FILLED), CHERRY_ICONS = sprites(q.get('sprites'), CHERRY_OUTLINE, CHERRY_FILLED);
-  const keepClear = [...TOWERS.map((t) => ({ x: t.x, z: t.z, r: 7 })), { x: HOIST.x, z: HOIST.z + 6, r: 13 }, { x: -88, z: -52, r: 15 }, { x: J.x, z: 112, r: 9 }];
+  const keepClear = [...TOWERS.map((t) => ({ x: t.x, z: t.z, r: 7 })), { x: HOIST.x, z: HOIST.z + 6, r: 13 }, { x: -88, z: -52, r: 15 }, { x: J.x, z: 112, r: 9 }, ...TOWN_CLEAR];
   const planted = [];
   // a clear line from the path to each watchtower: you can see it coming, and it can see you
   const sightlines = TOWERS.map((t) => {
@@ -331,7 +338,7 @@ export async function buildCrag(world, game) {
   // boulders here and there, and the fallen rock under the ledge
   for (let i = 0; i < 26; i++) {
     const x = rand(-120, 120), z = rand(-55, 110);
-    if (pathDist(x, z) < 4 || H(x, z) < 2) continue;
+    if (pathDist(x, z) < 4 || H(x, z) < 2 || TOWN_CLEAR.some((c) => Math.hypot(x - c.x, z - c.z) < c.r)) continue;
     const s = rand(0.8, 2.4);
     world.addConvex({ name: 'a boulder', position: [x, H(x, z) - 0.3, z], pieces: [rockPoints(rng, s * 1.3, s, s * 1.1, 14)], ...STONE, sliceable: false, flags: CLEAN });
   }
@@ -595,6 +602,9 @@ export async function buildCrag(world, game) {
   g(-18, -128, -1.2, { y: f1, asleep: true });
   g(-21, -122, 0, { y: roof, def: KOBOLD_ARCHER });
 
+  // ---- the kobolds' town, and Grisk's cellar ----
+  const town = buildTown(world, game, { H, rng: mulberry32(77), make, stone, wood, P, holed, slab, flight });
+
   // ---- your ship ----
   const here = CHART.find((c) => c.id === ID) ?? { id: ID, name: 'the crag', about: '' };
   const moor = berth(world, game, { sea, berth: dock, here, arrive: 'She comes alongside the jetty, and the plank goes down. Up ahead, over the trees, the crag: and on top of it, somebody\'s fort.' });
@@ -623,7 +633,7 @@ export async function buildCrag(world, game) {
     rope.group.scale.set(1, len, 1);
     rope.group.updateMatrixWorld();
     // In the drain and the cellar there is no daylight: what light there is comes in from the ledge, or down the stair
-    const inside = eye.y < TOP - 1 && eye.y > LEDGE - 1 && eye.z < -73 && eye.x > -33 && eye.x < -9;
+    const inside = (eye.y < TOP - 1 && eye.y > LEDGE - 1 && eye.z < -73 && eye.x > -33 && eye.x < -9) || inCellar(eye);
     if (inside !== wasInside) {
       wasInside = inside;
       view.aimSun(inside ? BELOW : SUN, 60);
@@ -674,6 +684,7 @@ export async function buildCrag(world, game) {
       if (finale.kind !== 'none') import('./finale.js').then((m) => { finale.run = m.begin(finale.kind, { world, game, moor, sea, seaOpts, height: H, prize: { x: CH.x, y: f2, z: CH.z }, top: TOP, warlord, keep, walls, towers, trees, powder, tents: [[70, -52], [72, -64], [101, -55]].map(([x, z]) => ({ x, y: cy, z })), barracks: { x: BX1 + 1.5, y: TOP, z: -100 }, gate: { x: W.x1 + 3, y: TOP, z: (GATE.z0 + GATE.z1) / 2 }, path: PATHS[0], jetty: { x: J.x, y: J.top, z: J.z0 + 4 }, opens: () => gate.open() }); });
     }
     finale.run?.update(dt);
+    town.update(dt);
   };
 
   game.refuse = null;

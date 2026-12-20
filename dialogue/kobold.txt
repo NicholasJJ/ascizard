@@ -1,0 +1,33 @@
+# The townsfolk of the kobold town: several of them share this.
+
+name: a kobold
+
+[hello, hi, hey, morning]
+> hidden
+Yip! Oh. Hello.
+
+[fort, crag, chieftain, castle]
+We pay them every moon. Half our pots, and all our eels.
+
+The elder knows the fort best. He talks about it a lot. A lot.
+
+[rat, rats, cellar, grisk]
+Old Grisk's cellar? Don't go down there. Or do, and then tell us about it.
+
+[pot, pots, potter]
+Best pots on the island. Only pots on the island.
+
+[eel, eels, fish]
+> hidden
+You don't want to know about the eels.
+
+[name]
+> hidden
+We don't give our names to soft-skins. No offence. You can't say them anyway.
+
+[*]
+Yip?
+---
+Hm? You'll want the elder. By the well.
+---
+Yip yip.

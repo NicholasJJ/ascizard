@@ -17,7 +17,9 @@
  * chamber: the cave cells it fills, sealed in bedrock until the upgrade is won.
  * pocket: open space in it, under the source, for the bar to pool in.
  * source: where the bar comes from; `every` is seconds between orbs.
- * dig: [x0, y0, x1, y1], the shortest way to a sink, erased (cave.js solve(), and boulders keep out of it).
+ * dig: [x0, y0, x1, y1], the shortest way to a sink, erased (cave.js solve(), and boulders keep out of it);
+ *   digs: more of it, if it turns; bridge: [x0, y0, x1, y1], dirt typed in across a pit on the way.
+ * pit: [x0, x1, y0], a bottomless pit in its way (there whether the chamber is open or not).
  */
 export const ABILITIES = [
   {
@@ -29,6 +31,20 @@ export const ABILITIES = [
     pocket: { x0: 285, y0: 19, x1: 290, y1: 22 },
     source: { x: 287, y: 18, every: 1 },
     dig: [272, 22, 284, 22], // the way it is meant to go: along to the air over the recharge cup's ledge
+  },
+  {
+    id: 'sharp',
+    name: 'sharp delete',
+    about: 'erasing costs a third less',
+    won: "clearing old Grisk's cellar of rats (she sells it you, in the kobold town on the crag)",
+    chamber: { x0: 306, y0: 2, x1: 319, y1: 12 }, // (up in the top corner, over the time slow's)
+    pocket: { x0: 309, y0: 7, x1: 314, y1: 10 },
+    source: { x: 311, y: 6, every: 1 },
+    // the long way round: along over the time slow's chamber, across a pit, and down into the air over the recharge cup
+    dig: [268, 10, 308, 10],
+    digs: [[268, 11, 268, 19]],
+    bridge: [296, 11, 301, 11],
+    pit: [296, 301, 11],
   },
 ];
 

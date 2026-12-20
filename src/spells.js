@@ -24,6 +24,8 @@ const TOPPLE_TIME = 1.2;
 export const COYOTE_TIME = 0.5;
 /** Magic it takes to un-write (or shove along) one drop of water or oil. */
 const DROP_COST = 0.03;
+/** What the sharp delete leaves of the cost of an erase. */
+const SHARP = 2 / 3;
 
 /**
  * Glyph spells: a character the player has collected. They are symbols, never
@@ -357,6 +359,7 @@ export class Spells {
     const { view, world, combat } = this.game;
     const bill = [];
     let total = 0, held = 0;
+    const sharp = this.game.home?.has('sharp') ? SHARP : 1; // (the sharp delete, while its bar is flowing: page/abilities.js)
     for (const id of view.idsInRect(c0, r0, c1, r1)) {
       const ent = world.get(id);
       if (!ent || ent.backdrop) continue;
@@ -377,7 +380,8 @@ export class Spells {
         const b = view.presentIn(id, c0, r1 + 1, c1, r1 + 1) ? 0 : 1;
         planes = view.frustumPlanes(c0 - l, r0 - t, c1 + 1 + r, r1 + 1 + b);
       }
-      const { raw, cost } = combat.regionCost(ent, planes);
+      const { raw, cost: full } = combat.regionCost(ent, planes);
+      const cost = full * sharp;
       bill.push({ ent, planes, raw, cost });
       total += cost;
     }
