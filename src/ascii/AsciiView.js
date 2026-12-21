@@ -189,6 +189,7 @@ export class AsciiView {
     this._ext = null;
     this._findSteep();
     this._analyze();
+    this.world.sea?.waves(this); // (its waves are typed over it, not drawn: world/sea.js)
     this._drawIcons();
     for (const pass of this.post) pass(this, this.screen);
   }
