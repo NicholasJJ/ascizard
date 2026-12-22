@@ -19,10 +19,14 @@
 //   name, note
 //   (a level with a `sea` has no rock rising round its open spaces: the land stops at their floor, and beyond it is a
 //   shore, and water at that height. See isle.js.)
+//   (a level with `land` - an island whose ground was drawn in the editor, land.js - does not start as solid rock at
+//   all. Its ground is that land; blocks of rock are lumps standing on it or sunk in it, and spaces are dug out of
+//   those. Where a space dug out of a lump comes up through the ground, the ground is open.)
 //   when, dx, dy, dz, secs   machinery: it moves that far while the named plate
 //          has weight on it, or for good once the named block has been cut or burnt
 import * as THREE from 'three';
 import { patches, rampUp, rectangles, tileAt } from '../editor/plan.js';
+import { landOf } from './land.js';
 
 const round = (v) => Math.round(v * 1000) / 1000;
 const RAD = Math.PI / 180;
@@ -54,11 +58,13 @@ export const BODY = { step: 0.35, jump: 1, height: 1.65, run: 13.8, leap: 6.5, g
 /**
  * Work out what is rock and what is space. The level is cut up by every side of
  * every block into a grid of unequal cells, so the answer is exact.
- * `shore`: the land is an island (see above).
+ * `shore`: the land is an island (see above). `land`: its ground was drawn (see above): there is no rock but what
+ * blocks of rock put there, and `dug` says which cells of space were dug out of that (or lie over a shaft that was).
  * Returns { xs, ys, zs (the cuts), nx, ny, nz, solid (per cell), by (the block that settled it, or -1) }.
  */
-export function dig(blocks, shore = false) {
+export function dig(blocks, shore = false, land = false) {
   const dug = blocks.map((b, i) => ({ b, i })).filter(({ b }) => isDug(b) && b.w > 0 && b.h > 0 && b.d > 0);
+  if (land) return digLand(dug);
   if (!dug.some(({ b }) => b.of === 'air')) return null;
   const skies = dug.filter(({ b }) => isSky(b));
   const ground = skies.length ? round(Math.max(...skies.map(({ b }) => (shore ? b.y : b.y + b.h)))) : Infinity; // where the rock round an open space stops
@@ -85,6 +91,43 @@ export function dig(blocks, shore = false) {
   return { xs, ys, zs, nx, ny, nz, solid, by, open: ground < Infinity, shore };
 }
 
+/** The rock of a level whose ground was drawn: only its lumps, and what has been dug out of them. */
+function digLand(dug) {
+  if (!dug.length) return { xs: [0, 1], ys: [0, 1], zs: [0, 1], nx: 1, ny: 1, nz: 1, solid: new Uint8Array(1), by: new Int16Array(1).fill(-1), dug: new Uint8Array(1), open: true, shore: true, land: true };
+  const cuts = [new Set(), new Set(), new Set()];
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  const sides = ({ x, y, z, w, h, d }) => [[round(x), round(x + w)], [round(y), round(y + h)], [round(z), round(z + d)]];
+  for (const { b } of dug) sides(b).forEach(([p, q], a) => { cuts[a].add(p); cuts[a].add(q); lo[a] = Math.min(lo[a], p); hi[a] = Math.max(hi[a], q); });
+  const [xs, ys, zs] = cuts.map((set, a) => [round(lo[a] - ROCKFACE), ...[...set].sort((p, q) => p - q), round(hi[a] + ROCKFACE)]);
+  const nx = xs.length - 1, ny = ys.length - 1, nz = zs.length - 1;
+  const solid = new Uint8Array(nx * ny * nz), by = new Int16Array(nx * ny * nz).fill(-1), out = new Uint8Array(nx * ny * nz);
+  for (const { b, i } of dug) {
+    const [[x0, x1], [y0, y1], [z0, z1]] = sides(b);
+    const i0 = xs.indexOf(x0), i1 = xs.indexOf(x1), j0 = ys.indexOf(y0), j1 = isSky(b) ? ny : ys.indexOf(y1), k0 = zs.indexOf(z0), k1 = zs.indexOf(z1);
+    const air = b.of === 'air';
+    for (let k = k0; k < k1; k++) for (let c = i0; c < i1; c++) {
+      let any = false;
+      for (let j = j0; j < j1; j++) {
+        const at = (k * ny + j) * nx + c;
+        if (air && solid[at]) { out[at] = 1; any = true; } else if (!air) out[at] = 0;
+        solid[at] = air ? 0 : 1;
+        by[at] = i;
+      }
+      // a shaft open to the sky is open all the way up, through whatever ground lies over the lump
+      if (any && isSky(b)) for (let j = j0; j < ny; j++) if (!solid[(k * ny + j) * nx + c]) out[(k * ny + j) * nx + c] = 1;
+    }
+  }
+  return { xs, ys, zs, nx, ny, nz, solid, by, dug: out, open: true, shore: true, land: true };
+}
+
+/** On drawn land: is this point in a space dug out of a lump of rock (so that there is no ground there, whatever the land says)? */
+export function dugAt(rock, x, y, z) {
+  const i = rock.dug ? cellAt(rock, x, y, z) : -1;
+  return i >= 0 && !!rock.dug[i];
+}
+/** Is a point solid: in the rock, or (on drawn land: `land` from landOf()) under the ground? */
+export const solidAt = (rock, land, x, y, z) => rockAt(rock, x, y, z) || (!!land && y < land.at(x, z) && !dugAt(rock, x, y, z));
+
 const cellIn = (cuts, v) => { let a = 0, b = cuts.length - 1; if (v < cuts[0] || v >= cuts[b]) return -1; while (b - a > 1) { const m = (a + b) >> 1; if (cuts[m] <= v) a = m; else b = m; } return a; };
 
 /** The cell a point is in, as an index into `solid` and `by`; -1 outside. */
@@ -94,6 +137,7 @@ export function cellAt(rock, x, y, z) {
 }
 export function rockAt(rock, x, y, z) {
   const i = cellAt(rock, x, y, z);
+  if (rock.land) return i >= 0 && !!rock.solid[i];
   if (i < 0 && rock.shore && (cellIn(rock.xs, x) < 0 || cellIn(rock.zs, z) < 0)) return false; // out over the sea
   return i < 0 ? !(rock.open && y >= rock.ys[rock.ny]) : !!rock.solid[i];
 }
@@ -321,13 +365,15 @@ export function sliceCost(b, thick = 0.25) {
  * `extra` are more blocks to count as solid (crates). Returns { spots: [[x, y, z]], at(x, y, z) => boolean }.
  */
 export function reach(level, start, extra = []) {
-  const rock = dig(level.blocks, level.sea !== undefined);
+  const land = landOf(level.land), sea = level.sea ?? 0;
+  const rock = dig(level.blocks, level.sea !== undefined, !!land);
   if (!rock) return { spots: [], at: () => false };
-  const S = 0.5;
+  const S = land ? 1 : 0.5;
   const things = [...level.blocks.filter((b) => !isDug(b) && b.of !== 'water'), ...extra];
   // (a jetty goes out beyond the rock)
-  const x0 = Math.min(rock.xs[0], ...things.map((b) => b.x)), z0 = Math.min(rock.zs[0], ...things.map((b) => b.z));
-  const nx = Math.ceil((Math.max(rock.xs[rock.nx], ...things.map((b) => b.x + b.w)) - x0) / S), nz = Math.ceil((Math.max(rock.zs[rock.nz], ...things.map((b) => b.z + b.d)) - z0) / S);
+  const edge = land ? land.size / 2 : -Infinity;
+  const x0 = Math.min(rock.xs[0], -edge, ...things.map((b) => b.x)), z0 = Math.min(rock.zs[0], -edge, ...things.map((b) => b.z));
+  const nx = Math.ceil((Math.max(rock.xs[rock.nx], edge, ...things.map((b) => b.x + b.w)) - x0) / S), nz = Math.ceil((Math.max(rock.zs[rock.nz], edge, ...things.map((b) => b.z + b.d)) - z0) / S);
   const bounds = things.map((b) => { const m = middle(b), r = b.turn ? Math.hypot(b.w, b.d) / 2 : 0, rx = (r || b.w / 2) + 0.25, rz = (r || b.d / 2) + 0.25; return [m.x - rx, m.z - rz, m.x + rx, m.z + rz]; });
   // the gaps a body fits in, column by column: [floor, roof]
   const gaps = new Map();
@@ -345,6 +391,14 @@ export function reach(level, start, extra = []) {
     if (out && !rock.open) return g;
     if (!out) for (let j = 0; j < rock.ny; j++) if (rock.solid[(c * rock.ny + j) * rock.nx + a]) full.push([j ? rock.ys[j] : -1e3, rock.ys[j + 1]]);
     if (!rock.open) full.push([rock.ys[rock.ny], 1e3]);
+    if (land) {
+      // the ground, less whatever has been dug out of a lump in it; too far out in the water there is no standing
+      const top = land.at(x, z);
+      let spans = [[-1e3, top]];
+      if (!out) for (let j = 0; j < rock.ny; j++) if (rock.dug[(c * rock.ny + j) * rock.nx + a]) spans = spans.flatMap(([lo, hi]) => [[lo, Math.min(hi, rock.ys[j])], [Math.max(lo, rock.ys[j + 1]), hi]].filter(([p, q]) => q > p));
+      full.push(...spans);
+      if (top < sea - 0.9 && !things.some((b, n) => { const q = bounds[n]; return x >= q[0] && x <= q[2] && z >= q[1] && z <= q[3]; })) return g;
+    }
     things.forEach((b, n) => {
       const q = bounds[n];
       if (x < q[0] || x > q[2] || z < q[1] || z > q[3]) return;
@@ -408,6 +462,8 @@ export function reach(level, start, extra = []) {
 /** How much room things take up: [wide, tall, deep]. */
 export const SIZE = {
   'player start': [0.6, 1.6, 0.6], goblin: [0.7, 1.4, 0.7], 'giant spider': [4, 2, 4], spiderling: [1.8, 0.9, 1.8], npc: [0.6, 1.75, 0.5],
+  kobold: [0.7, 1.6, 0.7], 'kobold archer': [0.7, 1.6, 0.7], 'kobold villager': [0.7, 1.6, 0.7], rat: [0.5, 0.45, 1], 'rat king': [3.4, 1.2, 3.4],
+  'cherry tree': [1.2, 7, 1.2], pine: [1.2, 10, 1.2], palm: [0.8, 8, 0.8], watchtower: [5, 13, 5], ship: [8.6, 6, 36],
   candelabra: [1.3, 0.5, 1.3], brazier: [0.9, 1.4, 0.9], 'oil barrel': [0.74, 0.96, 0.74], crate: [0.7, 0.7, 0.7], table: [2.4, 0.9, 1.2],
   stalactite: [0.8, 2, 0.8], boulder: [1.3, 1, 1.3], 'weight plate': [1.4, 0.1, 1.4], prize: [0.6, 0.45, 0.4], boat: [1.8, 0.8, 4.6],
 };

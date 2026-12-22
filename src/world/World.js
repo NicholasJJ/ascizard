@@ -268,35 +268,62 @@ export class World {
    * Landscape: a square heightfield centred on the origin. Not made of convex
    * pieces, so it can't be cut; spells treat it as the page things stand on.
    * opts: { name, size, segments, height: (x, z) => y, flags,
-   *         hole: (x, z) => true where a grid square is left out (a cave mouth) }
+   *         hole: (x, z) => true where a grid square is left out (a cave mouth),
+   *         xs, zs: its grid lines, if they are not evenly spaced; skirt: see below }
    */
   addTerrain(o) {
     const n = o.segments, size = o.size, step = size / n, half = size / 2;
-    const pos = new Float32Array((n + 1) * (n + 1) * 3);
-    const heights = new Float32Array((n + 1) * (n + 1));
-    for (let j = 0; j <= n; j++) {
-      for (let i = 0; i <= n; i++) {
-        const k = j * (n + 1) + i;
-        const x = -half + i * step, z = -half + j * step;
-        heights[k] = o.height(x, z);
-        pos[k * 3] = x;
+    // (o.xs, o.zs: its lines, if they are not to be evenly spaced: every one of them from -half to half, in order)
+    const even = !o.xs;
+    const xs = o.xs ?? Float64Array.from({ length: n + 1 }, (_, i) => -half + i * step), zs = o.zs ?? xs;
+    const nx = xs.length - 1, nz = zs.length - 1, row = nx + 1;
+    const pos = new Array(row * (nz + 1) * 3);
+    const heights = new Float32Array(row * (nz + 1));
+    for (let j = 0; j <= nz; j++) {
+      for (let i = 0; i <= nx; i++) {
+        const k = j * row + i;
+        heights[k] = o.height(xs[i], zs[j]);
+        pos[k * 3] = xs[i];
         pos[k * 3 + 1] = heights[k];
-        pos[k * 3 + 2] = z;
+        pos[k * 3 + 2] = zs[j];
       }
     }
-    const idx = new Uint32Array(n * n * 6);
-    let t = 0;
-    for (let j = 0; j < n; j++) {
-      for (let i = 0; i < n; i++) {
-        if (o.hole && o.hole(-half + (i + 0.5) * step, -half + (j + 0.5) * step)) continue;
-        const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
-        idx[t++] = a; idx[t++] = c; idx[t++] = b;
-        idx[t++] = b; idx[t++] = c; idx[t++] = d;
+    const holes = o.hole ? new Uint8Array(nx * nz) : null;
+    if (holes) for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) if (o.hole((xs[i] + xs[i + 1]) / 2, (zs[j] + zs[j + 1]) / 2, i, j, heights, row)) holes[j * nx + i] = 1;
+    const idx = [];
+    for (let j = 0; j < nz; j++) {
+      for (let i = 0; i < nx; i++) {
+        if (holes?.[j * nx + i]) continue;
+        const a = j * row + i, b = a + 1, c = a + row, d = c + 1;
+        idx.push(a, c, b, b, c, d);
       }
     }
-    const used = t === idx.length ? idx : idx.slice(0, t);
+    // o.skirt: round every hole, the ground goes that far straight down (a hair back from the edge, so that
+    // whatever wall stands in the hole is in front of it): no seeing under it, and no falling
+    if (holes && o.skirt) {
+      const open = (i, j) => i >= 0 && j >= 0 && i < nx && j < nz && !!holes[j * nx + i];
+      const wall = (a, b, bx, bz) => {
+        // (how far down: a number, or a function of a point just back from the edge and the ground's height there)
+        const mx = (pos[a * 3] + pos[b * 3]) / 2 + bx * 0.3, mz = (pos[a * 3 + 2] + pos[b * 3 + 2]) / 2 + bz * 0.3;
+        const drops = [a, b].map((k) => (typeof o.skirt === 'function' ? o.skirt(mx, mz, pos[k * 3 + 1]) : o.skirt));
+        if (!(drops[0] > 0.01 || drops[1] > 0.01)) return;
+        const v = pos.length / 3;
+        [a, b].forEach((k, n) => { for (const drop of [0, drops[n]]) pos.push(pos[k * 3] + bx * 0.02, pos[k * 3 + 1] - drop, pos[k * 3 + 2] + bz * 0.02); });
+        idx.push(v, v + 1, v + 2, v + 2, v + 1, v + 3, v, v + 2, v + 1, v + 2, v + 3, v + 1);
+      };
+      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+        if (holes[j * nx + i]) continue;
+        const a = j * row + i, b = a + 1, c = a + row, d = c + 1;
+        if (open(i - 1, j)) wall(a, c, 1, 0);
+        if (open(i + 1, j)) wall(b, d, -1, 0);
+        if (open(i, j - 1)) wall(a, b, 0, 1);
+        if (open(i, j + 1)) wall(c, d, 0, -1);
+      }
+    }
+    const used = new Uint32Array(idx);
+    const points = new Float32Array(pos);
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
     geometry.setIndex(new THREE.BufferAttribute(used, 1));
     geometry.computeVertexNormals();
 
@@ -313,17 +340,24 @@ export class World {
       surface: o.surface,
     });
     this.physics.createCollider(
-      this.R.ColliderDesc.trimesh(pos, used).setFriction(0.9).setCollisionGroups(groups(GROUP.WORLD, 0xffff)),
+      this.R.ColliderDesc.trimesh(points, used).setFriction(0.9).setCollisionGroups(groups(GROUP.WORLD, 0xffff)),
       ent.body,
     );
     ent.group.add(new THREE.Mesh(geometry, ent.material));
     ent.group.updateMatrixWorld();
     /** Height of the terrain surface at a point (exactly as meshed). */
+    const cell = (cuts, v) => { let a = 0, b = cuts.length - 1; while (b - a > 1) { const m = (a + b) >> 1; if (cuts[m] <= v) a = m; else b = m; } return a; };
     ent.heightAt = (x, z) => {
-      const fx = Math.min(n - 1e-6, Math.max(0, (x + half) / step)), fz = Math.min(n - 1e-6, Math.max(0, (z + half) / step));
-      const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
-      const a = heights[j * (n + 1) + i], b = heights[j * (n + 1) + i + 1];
-      const c = heights[(j + 1) * (n + 1) + i], d = heights[(j + 1) * (n + 1) + i + 1];
+      let i, j, u, v;
+      if (even) {
+        const fx = Math.min(n - 1e-6, Math.max(0, (x + half) / step)), fz = Math.min(n - 1e-6, Math.max(0, (z + half) / step));
+        i = Math.floor(fx); j = Math.floor(fz); u = fx - i; v = fz - j;
+      } else {
+        i = cell(xs, x); j = cell(zs, z);
+        u = Math.min(1, Math.max(0, (x - xs[i]) / (xs[i + 1] - xs[i]))); v = Math.min(1, Math.max(0, (z - zs[j]) / (zs[j + 1] - zs[j])));
+      }
+      const a = heights[j * row + i], b = heights[j * row + i + 1];
+      const c = heights[(j + 1) * row + i], d = heights[(j + 1) * row + i + 1];
       return u + v <= 1 ? a + u * (b - a) + v * (c - a) : d + (1 - u) * (c - d) + (1 - v) * (b - d);
     };
     return ent;

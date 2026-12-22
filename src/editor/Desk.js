@@ -9,6 +9,7 @@
 import { h, dialog, choose, askName, toast } from './ui.js';
 import { store } from './store.js';
 import { cleanName, toText } from './format.js';
+import { toCode, fromCode } from './code.js';
 
 const MAX_UNDO = 300;
 const TEXT_KEYS = new Set(['name', 'note', 'text', 'label']);
@@ -117,13 +118,13 @@ export class Desk {
     if (!(await this._letGo())) return;
     const list = await store.list(this.mode.dir);
     const name = await dialog((close) => [
-      h('p', {}, `Open a ${this.mode.one} sketch`),
-      list === null && h('p', { class: 'dim' }, 'The dev server isn\'t answering, so there is no list of saved ones: open a file instead.'),
+      h('p', {}, `Open a ${this.mode.one}`),
       list?.length === 0 && h('p', { class: 'dim' }, 'None saved yet.'),
-      h('div', { class: 'files' }, (list ?? []).map((f) => h('button', { onclick: () => close(f.name) }, f.name, h('span', { class: 'dim' }, ` ${new Date(f.at).toLocaleString()}`)))),
-      h('div', { class: 'row' }, h('button', { onclick: () => close('*file') }, 'open a file...'), h('button', { onclick: () => close() }, 'cancel')),
+      h('div', { class: 'files' }, (list ?? []).map((f) => h('button', { onclick: () => close(f.name) }, f.name, h('span', { class: 'dim' }, f.builtIn ? ' (came with the game)' : ` ${new Date(f.at).toLocaleString()}`)))),
+      h('div', { class: 'row' }, h('button', { onclick: () => close('*file') }, 'open a file...'), h('button', { onclick: () => close('*text') }, 'paste one in...'), h('button', { onclick: () => close() }, 'cancel')),
     ]);
-    if (name) await this._load(name);
+    if (name === '*text') await this.pasteText(true);
+    else if (name) await this._load(name);
   }
 
   /** Open a saved sketch by name (from a link: /editor.html?open=NAME#level). */
@@ -149,9 +150,9 @@ export class Desk {
     this.commit();
     let name = this.name;
     if (as || !name) {
-      name = cleanName(await askName(`Save this ${this.mode.one} as`, name || cleanName(this.doc.name), `It goes in sketches/${this.mode.dir}/`));
+      name = cleanName(await askName(`Save this ${this.mode.one} as`, name || cleanName(this.doc.name), (await store.served()) ? `It goes in sketches/${this.mode.dir}/` : 'It is kept in this browser. To send it to somebody, or keep it safe: "copy as text", or "download".'));
       if (!name) return false;
-      if (name !== this.name && (await store.list(this.mode.dir))?.some((f) => f.name === name)) {
+      if (name !== this.name && (await store.list(this.mode.dir))?.some((f) => f.name === name && !f.builtIn)) {
         if (!(await choose(`There is already a ${this.mode.one} called "${name}".`, [['write over it', true], ['cancel', null]]))) return false;
       }
     }
@@ -161,9 +162,9 @@ export class Desk {
       const { file } = await store.save(this.mode.dir, name, json);
       toast(`saved: ${file}`);
     } catch (err) {
-      if (err.message !== 'offline' && !(err instanceof TypeError)) { toast(`Not saved: ${err.message}`, true); return false; }
+      if (err.message !== 'offline' && !(err instanceof TypeError) && err.name !== 'QuotaExceededError') { toast(`Not saved: ${err.message}`, true); return false; }
       store.download(name, json);
-      toast('No dev server to save through, so it was downloaded instead: put it in the sketches folder.', true);
+      toast('It could not be kept here, so it was downloaded as a file instead.', true);
     }
     this.name = name;
     this.now = this._snapshot();
@@ -187,6 +188,55 @@ export class Desk {
   /** What goes into the file. */
   _file() { return this.mode.toFile(this.doc); }
   asText() { return toText(this._file()); }
+
+  // ---- as text, to send to somebody -------------------------------------------------
+
+  /** The sketch as one line of text (code.js), on the clipboard; or, if the browser won't allow that, in a box to copy it from. */
+  async copyText() {
+    this.commit();
+    const name = cleanName(this.name || this.doc.name) || this.mode.one;
+    const code = await toCode(this.mode.one, { ...this._file(), name });
+    let copied = false;
+    try { await navigator.clipboard.writeText(code); copied = true; } catch { /* not allowed: it is shown instead */ }
+    await dialog((close) => {
+      const box = h('textarea', { rows: 7, cols: 54, readonly: true, spellcheck: 'false', value: code, onfocus: (e) => e.target.select() });
+      return [
+        h('p', {}, copied ? `"${name}" is on the clipboard, as text: ${code.length.toLocaleString()} characters.` : `"${name}", as text. Select all of it and copy it:`),
+        box,
+        h('p', { class: 'dim' }, 'Paste it into a message, or a file. Whoever gets it opens the level editor, presses "paste as text", and has the level. If it is too long for a message, "download" gives the same thing as a file.'),
+        h('div', { class: 'row' },
+          h('button', { onclick: async () => { try { await navigator.clipboard.writeText(code); toast('copied'); } catch { box.focus(); toast('Copy it from the box: this browser won\'t let a page do it.', true); } } }, 'copy again'),
+          h('button', { onclick: () => { store.download(name, this._file()); } }, 'download as a file'),
+          h('button', { onclick: () => close() }, 'done')),
+      ];
+    });
+  }
+
+  /** Open a sketch from text that was copied out of an editor (or from a sketch's file, pasted whole). */
+  async pasteText(asked = false) {
+    if (!asked && !(await this._letGo())) return;
+    const text = await dialog((close) => {
+      const box = h('textarea', { rows: 7, cols: 54, spellcheck: 'false', placeholder: `ascizard:${this.mode.one}:1:...` });
+      return h('form', { onsubmit: (e) => { e.preventDefault(); close(box.value); } },
+        h('p', {}, `Paste a ${this.mode.one} here: the text somebody copied out of their editor.`), box,
+        h('div', { class: 'row' },
+          h('button', { type: 'submit' }, `open this ${this.mode.one}`),
+          h('button', { type: 'button', onclick: async () => { try { box.value = await navigator.clipboard.readText(); } catch { toast('Paste it into the box: this browser won\'t let a page read the clipboard.', true); } } }, 'paste from the clipboard'),
+          h('button', { type: 'button', onclick: () => close() }, 'cancel')));
+    });
+    if (!text) return;
+    try {
+      const json = await fromCode(text, this.mode.one);
+      // (it has no file of its own here yet: Save asks what to call it, and says if that name is taken)
+      this.setDoc(this.mode.fromFile(json), '', false);
+      this.undoList.push(this.now); // (...and it is worth a warning before it is thrown away)
+      this.keep();
+      this.panels();
+      toast(`Opened "${json.name || `a ${this.mode.one}`}". Save it to keep it.`);
+    } catch (err) {
+      toast(`Could not open it: ${err.message}`, true);
+    }
+  }
 
   // ---- typing in details -------------------------------------------------------------
 

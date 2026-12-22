@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>ascizard sketches</title>
+    <title>ascizard level editor</title>
     <style>
       * { box-sizing: border-box; }
       html, body { margin: 0; height: 100%; overflow: hidden; background: #f4f1e8; color: #1c1b18; }
@@ -62,7 +62,9 @@
       .inspect p { margin: 6px 0 0; }
       .counts { margin: 8px 0; font: inherit; white-space: pre-wrap; }
       .shade { position: fixed; inset: 0; background: rgba(28, 27, 24, 0.35); display: flex; align-items: center; justify-content: center; }
-      .dialog { background: #f4f1e8; border: 1px solid #1c1b18; padding: 10px 18px 16px; max-width: 480px; max-height: 80vh; overflow-y: auto; }
+      .dialog { background: #f4f1e8; border: 1px solid #1c1b18; padding: 10px 18px 16px; max-width: 520px; max-height: 80vh; overflow-y: auto; }
+      .dialog textarea { display: block; width: 100%; background: #fffdf6; border: 1px solid #a8a394; padding: 4px 6px; word-break: break-all; }
+      #actions a { color: #2a6fb0; }
       .dialog input { background: #fffdf6; border: 1px solid #a8a394; padding: 4px 6px; }
       .files { display: flex; flex-direction: column; gap: 3px; }
       .toast { position: fixed; left: 50%; bottom: 50px; transform: translateX(-50%); background: #1c1b18; color: #f4f1e8; padding: 6px 14px; }

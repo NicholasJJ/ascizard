@@ -2,17 +2,25 @@
 // kept in a file, and what it starts from. What blocks mean is in
 // level/blocks.js; "walk it" opens a level in the game (level/sketch.js).
 import { asLevel, isDug, MATERIALS, LOOKS } from '../level/blocks.js';
+import { landToFile, landFromFile, firstIsland } from '../level/land.js';
 import { Blockout } from './Blockout.js';
 import dungeon from '../level/escape.layout.json';
 
 /** Things to put in a level. `turns`: which way it faces matters. */
 export const THINGS = [
   { id: 'player start', sign: '@', turns: true }, { id: 'prize', sign: '$', about: 'what the player came for' },
+  { id: 'ship', sign: 'S', turns: true, floats: true, about: 'where your ship lies, on an island: put it on the water, a few metres off a jetty or a rock, its line pointing the way her bow goes. She comes in against whatever is beside her and puts her plank down on it' },
   { id: 'goblin', sign: 'g', turns: true, about: 'a patrol path that starts beside it is walked' }, { id: 'giant spider', sign: 'M', turns: true },
+  { id: 'kobold', sign: 'k', turns: true, about: 'lankier than a goblin, with a tail to chop. "asleep" in its note, and it is; a patrol path that starts beside it is walked' },
+  { id: 'kobold archer', sign: 'K', turns: true, about: 'shoots from where it stands' },
+  { id: 'kobold villager', sign: 'h', turns: true, about: 'a friendly one. Name a file in dialogue/ in its note and it talks (kobold, kobold-elder, kobold-hunter, grisk)' },
+  { id: 'rat', sign: 'r', turns: true }, { id: 'rat king', sign: 'R', turns: true, about: 'a knot of rats by their tails: cut one loose and it comes for you. Wants five metres of floor' },
   { id: 'spiderling', sign: 'm', turns: true, about: '"on the wall" in its note puts it there' }, { id: 'npc', sign: '&', turns: true, about: 'name a file in dialogue/ in its note and it talks' },
   { id: 'weight plate', sign: '_', named: true, about: 'works whatever block names it' },
   { id: 'crate', sign: '=' }, { id: 'oil barrel', sign: 'O' }, { id: 'brazier', sign: 'Y' }, { id: 'candelabra', sign: '*', hangs: true }, { id: 'table', sign: 'T', turns: true },
   { id: 'stalactite', sign: 'V', hangs: true }, { id: 'boulder', sign: 'o' },
+  { id: 'watchtower', sign: 'A', turns: true, about: 'ten metres up on four wooden legs, with a kobold archer on top ("empty" in its note: without). Cut the legs and it comes down' },
+  { id: 'cherry tree', sign: 'Y' }, { id: 'pine', sign: '^' }, { id: 'palm', sign: 'P', about: 'for a whole wood of them, paint the land with "plant and pave" instead' },
   { id: 'glyph #', sign: '#' }, { id: 'glyph ~', sign: '~' }, { id: 'glyph ^', sign: '^' }, { id: 'glyph @', sign: '@' },
   { id: 'boat', sign: 'U', turns: true, about: 'the way back to the ship, from an island: put it on the water' },
   { id: 'trigger', sign: '!', about: 'its note is read out when you get there' }, { id: 'something else', sign: '?', turns: true },
@@ -48,7 +56,7 @@ export const level = {
     blocks: [{ of: 'air', x: 0, y: 0, z: 0, w: 8, h: 4, d: 8, look: 'stone', name: '' }],
     things: [{ kind: 'player start', x: 4, y: 0, z: 6, yaw: 180 }], paths: [], notes: [],
   }),
-  seeds: [['copy the current dungeon', () => level.fromFile({
+  seeds: [['new island', () => level.island()], ['copy the current dungeon', () => level.fromFile({
     ...dungeon, name: 'the dungeon, copied', about: 'A copy of the starter dungeon to change.',
     things: DUNGEON.map(([kind, x, z, yaw, note]) => ({ kind, x, z, yaw, note })),
     areas: ROOMS.map(([name, x0, z0, x1, z1]) => ({ name, x0, z0, x1, z1 })),
@@ -58,15 +66,34 @@ export const level = {
   fromFile(json) {
     if (!Array.isArray(json.blocks) && !Array.isArray(json.rows)) throw new Error('that is not a level');
     const doc = structuredClone(asLevel(json));
-    return { name: doc.name ?? '', about: doc.about ?? '', knows: doc.knows ?? '#~^@', ...(Number.isFinite(doc.sea) ? { sea: doc.sea } : null), ...(doc.view ? { view: doc.view } : null), ...Object.fromEntries(LISTS.map((l) => [l, doc[l] ?? []])) };
+    return {
+      name: doc.name ?? '', about: doc.about ?? '', knows: doc.knows ?? '#~^@', ...(Number.isFinite(doc.sea) ? { sea: doc.sea } : null),
+      ...(doc.getaway ? { getaway: doc.getaway } : null), ...(doc.land ? { land: landFromFile(doc.land) } : null),
+      ...(doc.view ? { view: doc.view } : null), ...Object.fromEntries(LISTS.map((l) => [l, doc[l] ?? []])),
+    };
   },
   toFile(doc) {
     return {
-      name: doc.name, about: doc.about ?? '', knows: doc.knows ?? '', sea: doc.sea,
+      name: doc.name, about: doc.about ?? '', knows: doc.knows ?? '', sea: doc.sea, getaway: doc.getaway || undefined,
       blocks: doc.blocks.map((b) => number(bare(isDug(b) ? { ...b, turn: undefined, held: undefined } : { ...b, look: undefined, turn: b.turn || undefined }), ['x', 'y', 'z', 'w', 'h', 'd', 'dx', 'dy', 'dz'])),
       things: doc.things.map((t) => number(bare(t, ['x', 'y', 'z']), ['x', 'y', 'z'])),
       paths: doc.paths.map((p) => ({ ...bare(p), points: p.points.map((q) => q.map(tidy)) })),
       notes: doc.notes.map((n) => number(bare(n, ['text']), ['x', 'y', 'z'])),
+      land: doc.land ? landToFile(doc.land) : undefined,
+    };
+  },
+
+  /** An island to start from: land to sculpt, a jetty on its south shore, and the ship at the end of it. */
+  island() {
+    const land = firstIsland(240);
+    const n = Math.round(land.size / 4) + 1, at = (z) => land.h[Math.round((z + land.size / 2) / 4) * n + (n - 1) / 2];
+    let shore = 0;
+    while (shore < land.size / 2 - 16 && at(shore) > 1.2) shore += 4; // (down the middle, southwards, to where the beach is)
+    return {
+      name: '', about: '', knows: '#~^@', sea: 0, land,
+      blocks: [{ of: 'wood', name: 'the jetty', x: -1.5, y: 1.45, z: shore - 2, w: 3, h: 0.25, d: 30 }],
+      things: [{ kind: 'player start', x: 0, y: 1.7, z: shore + 2, yaw: 180 }, { kind: 'ship', x: 0, y: 0, z: shore + 33, yaw: 90 }],
+      paths: [], notes: [],
     };
   },
 
@@ -106,7 +133,8 @@ export function blockFields(b, doc) {
 export function thingFields(t, doc) {
   return [
     { key: 'kind', label: 'what it is (or type your own)', type: 'text', list: THINGS.map((k) => k.id) },
-    { key: 'note', label: 'note', type: 'area', first: !SIGN[t.kind]?.named },
+    { key: 'note', label: 'note', type: 'area', first: !SIGN[t.kind]?.named && t.kind !== 'kobold villager' },
+    ...(t.kind === 'kobold villager' ? [{ key: 'name', label: 'who it is', type: 'text', first: true, hint: 'a kobold' }] : []),
     ...(SIGN[t.kind]?.named ? [{ key: 'name', label: 'name (for what it works)', type: 'text', first: true }, { key: 'needs', label: 'weight it needs, tonnes', type: 'number', hint: '0.1: a person' }] : []),
   ];
 }

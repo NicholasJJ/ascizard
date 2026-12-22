@@ -8,6 +8,18 @@ With the dev server running (`npm run dev`), open
 `#board` or `#map`. Save writes a file here; what you are in the middle of is
 also kept in the browser.
 
+**On the website** there is only the level editor (`editor.html`, linked from
+the corner of the game). There is nowhere to write files, so Save keeps a level
+in that browser; the levels in `levels/` when the site was built are there to
+open and start from (not ones whose name begins `test`). "walk it" plays either
+sort.
+
+**Sending a level to somebody:** "copy as text" puts the whole level on the
+clipboard as one line beginning `ascizard:level:1:` (its file, squeezed:
+`src/editor/code.js`); "paste as text" opens one, as does pasting a level's
+JSON. So a level made on the website gets into the game by being pasted into
+the editor here and saved, which writes `levels/NAME.json`.
+
 **Handing one over:** save it, then say which one, e.g. "build
 sketches/levels/spider-cellar". Notes are the important part: anything the
 squares can't say (mood, what happens, why a room is there) goes in a note, an
@@ -36,6 +48,8 @@ bottom, north corner; `w`, `h`, `d` its size east, up and south.
 | `things` | `kind`, `x`, `y`, `z`, `yaw` in degrees (0 faces south, 90 east), `note`. A weight plate has a `name` and the tonnes it `needs` (a person counts 0.1; a stone written from 12 m off is about 0.07) |
 | `paths` | `points` is a list of [x, y, z]. A `patrol` that starts beside a goblin is walked |
 | `knows` | the glyphs the wizard starts with |
+| `land` | an island whose ground is drawn: see "Islands with drawn land" below |
+| `getaway` | on an island: what happens when the prize is taken. `dragon` or `swarm` (`src/level/finale.js`): a run back to the ship |
 | `sea` | if it is an island: how high the sea is. The land then stops at the floor of its open spaces, and a shore is grown round it (`src/level/isle.js`). `sun`: [bearing, height] in degrees, if the usual one won't do. Put a jetty out over the water, the player start at the end of it, and a `boat` beside it to leave by |
 | `view` | where it was last looked at from |
 
@@ -45,6 +59,36 @@ There, a creature whose note says "asleep" is, and a spiderling whose note says
 "on the wall" is on it; an npc whose note has the name of a file in `dialogue/`
 talks; triggers, notes and the names of spaces are read out as you reach them.
 `/editor.html?open=NAME#level` links straight to one.
+
+More things: `kobold`, `kobold archer`, `rat`, `rat king` (wants five metres of
+floor), `kobold villager` (friendly; its note names a file in `dialogue/`),
+`watchtower` (an archer on top unless its note says "empty"), `cherry tree`,
+`pine`, `palm`, and `ship`.
+
+### Islands with drawn land
+
+"new island" in the editor, or "give it land to shape" under "this level". The
+level then has `land`: `size` metres across with its middle at x 0, z 0, and
+`rows` of heights, one every 4 m, north row first (`src/level/land.js`). The
+ground is a smooth surface through them; under `sea` + 1.6 m it is sand, and
+below `sea` it is sea bed. `cover` is what was painted on it with "plant and
+pave": `c` cherries, `p` pines, `m` palms, `.` bare earth. Trees come up there
+when the level is built, clear of whatever stands there.
+
+A level with land does **not** start as solid rock. Its ground is the land;
+a block of `rock` is a lump standing on it or sunk in it, and spaces are dug
+out of lumps. (Drag a space out in the open and the editor gives it a lump.)
+Where a space dug out of a lump comes up through the ground - a stair down to
+a cellar, with `look: sky` - the ground is left open.
+
+The `ship` thing is where your ship lies: its `yaw` is the way her bow points.
+She comes in against whatever is within 14 m of her side that a plank can come
+down on (a jetty, a quay, a rock: 0.3 to 3.6 m above the water;
+`src/level/mooring.js`), and wants 2.6 m of water under her and along her way
+in, which the editor draws. An island with no `ship` and no `land` still berths
+her across the end of its biggest jetty, as before.
+
+`the-cherry-cove` is one to start from.
 
 Files in the older form, a plan in rows of characters like
 `src/level/escape.layout.json`, still open: they are turned into blocks.

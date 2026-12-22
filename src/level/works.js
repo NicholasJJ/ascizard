@@ -28,10 +28,11 @@ function placed(ent, hull) {
 const meets = (a, b) => a.box.intersectsBox(b.box) && touching(a, b, NEAR);
 
 export class Structures {
-  /** `rock`: from dig(). Anything touching it is held. */
-  constructor(world, rock) {
+  /** `rock`: from dig(). Anything touching it is held. `ground(x, z)`: the height of the land, where there is land besides: that holds things too. */
+  constructor(world, rock, ground = null) {
     this.world = world;
     this.rock = rock;
+    this.ground = ground;
     this.slipping = []; // what has just lost its footing: { ent, t }
     this.all = new Map(); // ent -> { held, pieces, firm (does anything hold it), solid (it is part of the rock) }
   }
@@ -49,7 +50,11 @@ export class Structures {
     const foot = hull.minY <= ent.anchorY + 0.05, top = Math.max(...hull.points.map((p) => p.y)) >= ent.anchorTop - 0.05;
     return held === 'foot' ? foot : held === 'top' ? top : foot || top;
   }
-  _onRock(w) { const { min: a, max: b } = w.box; return rockIn(this.rock, [a.x, a.y, a.z, b.x, b.y, b.z]); }
+  _onRock(w) {
+    const { min: a, max: b } = w.box;
+    if (rockIn(this.rock, [a.x, a.y, a.z, b.x, b.y, b.z])) return true;
+    return !!this.ground && w.points.some((p) => p.y <= this.ground(p.x, p.z) + NEAR);
+  }
 
   /** Asked in the middle of a cut: is this fragment still fastened to anything? */
   _holds(ent, hull) {

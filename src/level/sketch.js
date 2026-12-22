@@ -5,21 +5,31 @@
 // and dropped on things as it could be anywhere else.
 //
 //   ?scene=sketch&name=NAME            &from=x,y,z to start somewhere else in it
+//                                      &via=ship to come in to it by sea, aboard your ship
 //
-// Dev server only: a build has no sketches to load. What a level file means is
-// in blocks.js; what holds things up and what moves them is in works.js.
+// The level is looked for in sketches/levels/ (through the dev server), then
+// among the ones saved in this browser by the editor, then among the ones that
+// were in sketches/levels/ when the site was built (editor/library.js). What a
+// level file means is in blocks.js; what holds things up and what moves them is
+// in works.js; an island's drawn ground is land.js, and its ship mooring.js.
 import * as THREE from 'three';
 import { FLAG } from '../world/World.js';
 import { boxPoints, prismPoints, rockPoints, mulberry32 } from '../world/shapes.js';
 import { human } from './models.js';
-import { spawn, GOBLIN, GIANT_SPIDER, SPIDERLING } from '../combat/creatures.js';
-import { crate, table, oilBarrel, candelabra, brazier, pickup, IRON, STONE } from './props.js';
-import { asLevel, dig, surfaces, surfaceGeometry, rockBoxes, rockAt, piecesOf, middle, turned, isDug, MATERIALS } from './blocks.js';
+import { spawn, GOBLIN, GIANT_SPIDER, SPIDERLING, KOBOLD, KOBOLD_ARCHER, RAT } from '../combat/creatures.js';
+import { ratKing } from '../combat/ratking.js';
+import { crate, table, oilBarrel, candelabra, brazier, pickup, IRON, STONE, WOOD } from './props.js';
+import { asLevel, dig, surfaces, surfaceGeometry, rockBoxes, solidAt, piecesOf, middle, turned, isDug, MATERIALS } from './blocks.js';
 import { Structures, Water, Works } from './works.js';
-import { growIsle } from './isle.js';
-import { fleet, farOff, madeSince } from './coast.js';
+import { growIsle, growLand } from './isle.js';
+import { mooring } from './mooring.js';
+import { plantCherry, addBloom, CHERRY_OUTLINE } from './bloom.js';
+import { pine, PINE_OUTLINE, sprites, watchtower } from './crag.js';
+import { townKobold } from './koboldtown.js';
+import { library } from '../editor/library.js';
+import { fleet, farOff, madeSince, yawQuat } from './coast.js';
 import { LANDMARKS } from './landmarks.js';
-import { rowingBoat } from './seaside.js';
+import { rowingBoat, palm } from './seaside.js';
 import { CHART, known, takePrize, travelled } from './voyage.js';
 import { berth } from './aboard.js';
 import { GLYPHS } from '../spells.js';
@@ -27,7 +37,7 @@ import { COLOR } from '../config.js';
 
 /** A speck of floor far underground, so that the mesh everything bumps into has something in it even if a level is all out of doors. */
 const NOWHERE = { axis: 1, at: -500, dir: 1, u0: 0, u1: 0.1, v0: 0, v1: 0.1, by: -1 };
-const CREATURES = { goblin: GOBLIN, 'giant spider': GIANT_SPIDER, spiderling: SPIDERLING };
+const CREATURES = { goblin: GOBLIN, 'giant spider': GIANT_SPIDER, spiderling: SPIDERLING, kobold: KOBOLD, 'kobold archer': KOBOLD_ARCHER, rat: RAT };
 const turn = (a) => ({ x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) });
 
 /** The `sketch` scene: fetch the level named in the address and build it. */
@@ -35,12 +45,17 @@ export async function loadSketch(world, game) {
   const name = new URLSearchParams(location.search).get('name') ?? '';
   if (!name) return nothing(world, 'No level was named. Open one in /editor.html and press "walk it".');
   try {
-    const res = await fetch(`/__sketches/levels/${encodeURIComponent(name)}`);
-    if (!res.ok || !res.headers.get('content-type')?.includes('json')) throw new Error();
-    return buildSketch(world, game, asLevel(await res.json()));
+    let json = null;
+    if (import.meta.env.DEV) {
+      const res = await fetch(`/__sketches/levels/${encodeURIComponent(name)}`).catch(() => null);
+      if (res?.ok && res.headers.get('content-type')?.includes('json')) json = await res.json();
+    }
+    json ??= library.load('levels', name);
+    if (!json) throw new Error();
+    return buildSketch(world, game, asLevel(json));
   } catch (err) {
     if (err.message) console.error(err); // it was there, but something in it couldn't be built
-    return nothing(world, err.message ? `The level "${name}" could not be built: ${err.message}` : `There is no level called "${name}" in sketches/levels.`);
+    return nothing(world, err.message ? `The level "${name}" could not be built: ${err.message}` : `There is no level called "${name}" here. Open it in the level editor and press "walk it".`);
   }
 }
 
@@ -51,19 +66,21 @@ function nothing(world, intro) {
 }
 
 export function buildSketch(world, game, level) {
-  const rock = dig(level.blocks, level.sea !== undefined);
+  const drawn = !!level.land; // its ground was drawn in the editor: an island with no rock but what was put there
+  const rock = dig(level.blocks, level.sea !== undefined, drawn);
   if (!rock) return nothing(world, 'That level has no spaces in it yet: it is solid rock all through.');
 
   // ---- the rock -------------------------------------------------------------------------
   const faces = surfaces(rock);
   const up = (f) => f.axis === 1 && f.dir > 0;
-  const isle = level.sea !== undefined ? growIsle(world, game, level, rock) : null;
+  const isle = drawn ? growLand(world, game, level, rock) : level.sea !== undefined ? growIsle(world, game, level, rock) : null;
+  const land = isle?.land ?? null;
   // out of doors, the sun gets at it (if there is one)
   const outside = (f) => isle && (f.by < 0 || level.blocks[f.by]?.look === 'sky');
   const mesh = (name, list, o) => (list.length ? world.addMesh({ name, geometry: surfaceGeometry(list), ...o }) : null);
   const floors = faces.filter(up), walls = faces.filter((f) => !up(f));
   // (on an island, what stands up off its ground is a building, and is drawn apart from it: see farOff below)
-  const raised = (f) => !!isle && (f.axis === 1 ? f.at : f.axis === 0 ? f.u1 : f.v1) > isle.top + 0.05;
+  const raised = (f) => !!isle && (drawn || (f.axis === 1 ? f.at : f.axis === 0 ? f.u1 : f.v1) > isle.top + 0.05);
   const floor = world.addMesh({ name: 'floor', geometry: surfaceGeometry([...floors.filter((f) => !outside(f)), NOWHERE]), boxes: rockBoxes(rock), flags: FLAG.DOTS | FLAG.INDOORS, backdrop: true });
   const built = world.nextId; // (from here on, what is made is the level itself, as opposed to the island it stands on)
   const indoors = mesh('rock', walls.filter((f) => !outside(f)), { collide: false });
@@ -71,8 +88,8 @@ export function buildSketch(world, game, level) {
     mesh('floor', floors.filter((f) => outside(f) && raised(f) === up), { collide: false, flags: FLAG.DOTS, backdrop: true }),
     mesh('rock', walls.filter((f) => outside(f) && raised(f) === up), { collide: false, flags: FLAG.TONE }),
   ].filter((e) => e && !up));
-  const standing = new Structures(world, rock), water = new Water(world), works = new Works(world);
-  if (isle) water.pools.push({ b: { x: -1e4, z: -1e4, w: 2e4, d: 2e4, h: 20 }, ent: { body: { translation: () => ({ y: isle.sea.level - 10 }) } }, get top() { return isle.sea.level; }, dry: (x, z) => isle.out(x, z) === 0 });
+  const standing = new Structures(world, rock, land ? isle.H : null), water = new Water(world), works = new Works(world);
+  if (isle) water.pools.push({ b: { x: -1e4, z: -1e4, w: 2e4, d: 2e4, h: 20 }, ent: { body: { translation: () => ({ y: isle.sea.level - 10 }) } }, get top() { return isle.sea.level; }, dry: isle.dry });
 
   // ---- blocks -----------------------------------------------------------------------------
   const pieces = new Map(); // blocks joined into one piece: group name -> blocks
@@ -124,14 +141,19 @@ export function buildSketch(world, game, level) {
   let won = false; // has the prize been taken
   const watch = []; // things that wait for the player to come near
   let start = null;
+  const rockAt = (r, x, y, z) => solidAt(r, land, x, y, z);
   const roofOver = (x, y, z) => { let h = y + 0.2; while (h < y + 40 && !rockAt(rock, x, h, z)) h += 0.1; return h; };
   const floorUnder = (x, y, z) => { let h = y - 0.2; while (h > y - 40 && !rockAt(rock, x, h, z)) h -= 0.1; return h; };
+  const crowns = [...(isle?.crowns ?? [])], spots = []; // the cherries; and where its creatures began
+  let ship = null;
   /** The nearest wall to a point: the direction to it. */
   const wallFrom = (x, y, z) => [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => { let d = 0.3; while (d < 12 && !rockAt(rock, x + dx * d, y, z + dz * d)) d += 0.2; return { d, x: dx, y: 0.2, z: dz }; }).reduce((a, b) => (b.d < a.d ? b : a));
   const rounds = (level.paths ?? []).filter((p) => p.kind === 'patrol' && p.points.length > 1);
 
   for (const it of level.things ?? []) {
-    const { x, y, z } = it, yaw = ((it.yaw ?? 0) * Math.PI) / 180, note = it.note ?? '';
+    const { x, z } = it, yaw = ((it.yaw ?? 0) * Math.PI) / 180, note = it.note ?? '';
+    // (what was put down on drawn ground stands on the ground as it was made, which is a hair off the editor's)
+    const y = land && Math.abs(it.y - land.at(x, z)) < 0.5 ? isle.H(x, z) : it.y;
     /** Most furniture is made standing on a floor at 0, facing south: put it where it belongs. */
     const place = (ent, lift = y) => {
       const t = ent.body.translation();
@@ -141,7 +163,21 @@ export function buildSketch(world, game, level) {
       return ent;
     };
     if (it.kind === 'player start') start = { at: { x, y, z }, yaw: yaw + Math.PI }; // (the player's yaw 0 is north; everything else's is south)
-    else if (CREATURES[it.kind]) {
+    else if (it.kind === 'ship') ship = it;
+    else if (it.kind === 'rat king') ratKing(world, game, { x, z, floor: y, yaw });
+    else if (it.kind === 'kobold villager') {
+      const who = [...game.dialogue.scripts.keys()].find((id) => note.toLowerCase().includes(id));
+      townKobold(world, it.name || 'a kobold', who, x, z, yaw, y);
+    } else if (it.kind === 'cherry tree') crowns.push(plantCherry(world, rng, x, y - 0.1, z, 7 + rng() * 3, yawQuat(yaw), WOOD, sprites(null, CHERRY_OUTLINE, CHERRY_OUTLINE)));
+    else if (it.kind === 'pine') world.addConvex({ name: 'pine', position: [x, y - 0.3, z], rotation: yawQuat(yaw), pieces: pine(rng, 9 + rng() * 5), ...WOOD, toughness: 6, flags: FLAG.FLAT | FLAG.RIMS, noMirror: true, icons: sprites(null, PINE_OUTLINE, PINE_OUTLINE) });
+    else if (it.kind === 'palm') world.addConvex({ name: 'palm', position: [x, y - 0.1, z], rotation: yawQuat(yaw), pieces: palm(rng, 7 + rng() * 4, 1 + rng() * 2, 7, 3), ...WOOD, fine: true, noMirror: true });
+    else if (it.kind === 'watchtower') {
+      // on four legs of wood, cheap to cut; with an archer on top, unless its note says it is empty
+      const { pieces, deck } = watchtower();
+      standing.add(world.addConvex({ name: 'a watchtower', position: [x, y - 0.2, z], rotation: yawQuat(yaw), pieces, ...WOOD, toughness: 6, flags: FLAG.TONE | FLAG.FLAT }), 'foot');
+      if (!/\bempty\b/i.test(note)) spawn(world, KOBOLD_ARCHER, x, z, yaw, y - 0.2 + deck);
+    } else if (CREATURES[it.kind]) {
+      spots.push({ x, y, z });
       const round = rounds.find((p) => Math.hypot(p.points[0][0] - x, p.points[0][2] - z) < 2.5 && Math.abs(p.points[0][1] - y) < 2);
       const wall = it.kind === 'spiderling' && /\bwall\b/i.test(note);
       spawn(world, CREATURES[it.kind], x, z, yaw, wall ? y + 2 : y, {
@@ -199,6 +235,7 @@ export function buildSketch(world, game, level) {
         if (id) takePrize(id);
         const gift = CHART.find((c) => c.id === id)?.gives;
         won = true;
+        flee({ x: p.x, y: p.y, z: p.z });
         const n = game.combat.deaths;
         game.say(`You have it: ${note || 'the prize'}. ${Math.floor(game.time / 60)} min ${Math.round(game.time % 60)} s${n ? `, and ${n} ${n === 1 ? 'death' : 'deaths'}` : ''}.`, 20);
         if (gift && !game.glyphs.has(gift)) { game.learn(gift); game.say(`You have it: ${note || 'the prize'}. And written on its lid, the glyph ${gift}: ${GLYPHS[gift].name}.`, 20); }
@@ -220,7 +257,8 @@ export function buildSketch(world, game, level) {
     water.update(dt);
     isle?.update();
     const p = game.player.position, feet = p.y - 0.8;
-    if (feet < rock.ys[0] - 8) { game.player.moveTo(game.start); game.say('You fall off the edge of the page, and are back where you began.', 6); return; }
+    getaway?.update(dt);
+    if (feet < (drawn ? isle.bed : rock.ys[0]) - 8) { game.player.moveTo(game.start); game.say('You fall off the edge of the page, and are back where you began.', 6); return; }
     for (const w of watch) {
       const inside = Math.hypot(p.x - w.x, p.z - w.z) < w.r && Math.abs(feet - w.y) < 2.5;
       if (inside && !w.in) game.say(w.text.replace(/\s+/g, ' '), 4 + w.text.length * 0.05);
@@ -238,7 +276,23 @@ export function buildSketch(world, game, level) {
     const made = madeSince(world, built).filter((e) => !ground.includes(e));
     farOff(world, here.name, [floor, ...made], LANDMARKS[here.id], { above: isle.top - 0.5, measure: made.filter((e) => e !== indoors) });
   }
-  const moor = isle?.dock ? berth(world, game, { sea: isle.sea, berth: isle.dock, here }) : null;
+  // She lies where the level's ship was put; or, on an island with none, across the end of its biggest jetty.
+  const dock = isle && ship ? mooring(level, ship, rock, land) : isle?.dock;
+  const moor = dock ? berth(world, game, { sea: isle.sea, berth: dock, here }) : null;
+  if (crowns.length && isle?.terrain) addBloom(world, game, { terrain: isle.terrain, H: isle.H, crowns });
+
+  // The getting away (level/finale.js), if the level says there is one: take the prize, and it is a run for the ship.
+  let getaway = null;
+  function flee(prize) {
+    if (!moor || !level.getaway || level.getaway === 'none') return;
+    const groundAt = (x, z) => { let h = Math.max(prize.y, isle.top) + 30; while (h > isle.sea.level - 12 && !rockAt(rock, x, h, z) && !(isle.H && !drawn && isle.H(x, z) > h)) h -= 0.25; return h; };
+    const way = (level.paths ?? []).find((q) => q.kind === 'the way through')?.points.map(([a, , c]) => [a, c]);
+    const jetty = dock.landing ?? { x: dock.x, y: dock.dock ?? isle.sea.level, z: dock.z };
+    const line = Array.from({ length: 9 }, (_, i) => [jetty.x + ((prize.x - jetty.x) * i) / 8, jetty.z + ((prize.z - jetty.z) * i) / 8]);
+    import('./finale.js').then((m) => {
+      getaway = m.begin(level.getaway, { world, game, moor, height: groundAt, prize, barracks: spots[0] ?? prize, gate: spots[1] ?? prize, tents: spots.slice(2, 8), path: way?.length > 1 ? way : line, jetty, where: 'the island' });
+    });
+  }
 
   // somebody playing brings what they have found so far; somebody trying the level out has what it says in its file
   for (const ch of (playing && known()) || (level.knows ?? '')) game.glyphs.add(ch);
@@ -248,7 +302,7 @@ export function buildSketch(world, game, level) {
   if (from?.length === 3 && from.every(Number.isFinite)) start = { at: { x: from[0], y: from[1], z: from[2] }, yaw: start?.yaw ?? 0 };
   if (!start) {
     const b = level.blocks.find((o) => o.of === 'air');
-    start = { at: { x: b.x + b.w / 2, y: b.y, z: b.z + b.d / 2 }, yaw: 0 };
+    start = b ? { at: { x: b.x + b.w / 2, y: b.y, z: b.z + b.d / 2 }, yaw: 0 } : { at: { x: 0, y: isle?.H?.(0, 0) ?? 0, z: 0 }, yaw: 0 };
   }
   if (moor?.start) return { start: moor.start, yaw: moor.yaw, pitch: moor.pitch, intro: `Land ahead: ${here.name}.` };
   return { start: start.at, yaw: start.yaw, intro: playing ? `This is ${here.name}.` : `"${level.name}", blocked out. ${level.about ?? ''}` };

@@ -21,6 +21,16 @@
         cursor: text;
         outline: none;
       }
+      /* the way to the level editor: small, in a corner, out of the page's way */
+      #editor-link {
+        position: fixed;
+        right: 10px;
+        bottom: 6px;
+        font: 11px ui-monospace, Menlo, Consolas, monospace;
+        color: #a8a394;
+        text-decoration: none;
+      }
+      #editor-link:hover { color: #1c1b18; }
       #fatal {
         position: fixed;
         inset: 0;
@@ -37,6 +47,7 @@
   <body>
     <canvas id="screen" tabindex="0"></canvas>
     <div id="fatal"></div>
+    <a id="editor-link" href="./editor.html">level editor</a>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

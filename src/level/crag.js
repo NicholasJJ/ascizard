@@ -196,7 +196,7 @@ function flight(along, a0, a1, c0, c1, y0, y1, base = y0 - 0.3) {
 }
 
 /** A pine: a trunk, and tiers of branches, each narrower than the one under it. Standing on 0. */
-function pine(rng, tall) {
+export function pine(rng, tall) {
   const tiers = tall > 12 ? 4 : 3, sides = 7;
   const pieces = [prismPoints(0.16 + tall * 0.016, 0.1, tall * 0.5, 6, 0)];
   for (let k = 0; k < tiers; k++) {
@@ -219,7 +219,7 @@ const PINE_FILLED = [
 ];
 
 /** A pine, far off: drawn as it is up close, its outline and the rim of each tier. */
-const PINE_OUTLINE = [
+export const PINE_OUTLINE = [
   ['      ^      ', '     / \\     ', '    /___\\    ', '    /   \\    ', '   /     \\   ', '  /_______\\  ', '  /       \\  ', ' /         \\ ', '/___________\\', '      |      '],
   ['     ^     ', '    / \\    ', '   /___\\   ', '   /   \\   ', '  /_____\\  ', '  /     \\  ', ' /       \\ ', '/_________\\', '     |     '],
   ['    ^    ', '   / \\   ', '  /___\\  ', '  /   \\  ', ' /     \\ ', '/_______\\', '    |    '],
@@ -235,14 +235,14 @@ const PINE_OUTLINE = [
  * wide, and only then as an outline sprite. ?sprites=outline: the outline sprites from as soon as they
  * fit (the whole set); ?sprites=filled: as they were, filled in.
  */
-function sprites(kind, outline, filled) {
+export function sprites(kind, outline, filled) {
   if (kind === 'filled') return filled;
   if (kind === 'outline') return outline;
   return outline.slice(outline.findIndex((i) => i[0].length <= 7));
 }
 
 /** A watchtower on four legs, standing on 0: a platform at 10 m, a rail round it, a roof over it. Returns { pieces, deck }. */
-function watchtower() {
+export function watchtower() {
   const L = 1.8, D = 10, pieces = [];
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) pieces.push(spar([sx * L, 0, sz * L], [sx * L * 0.82, D, sz * L * 0.82], 0.24, 0.2, 6)); // legs, splayed
   for (const [y0, y1] of [[1, 5.4], [5.4, 9.6]]) for (const s of [-1, 1]) { // braces, crossed, on every side

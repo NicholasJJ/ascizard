@@ -72,7 +72,7 @@ export const TOWN_CLEAR = [{ x: TOWN.x, z: TOWN.z, r: TOWN.r + 8 }, { x: (YARD.x
 export const inCellar = (eye) => eye.y < TY - 0.2 && outside(CELLAR, eye.x, eye.z) < 0.5;
 
 /** A kobold who lives here: as the fort's, without the spear. */
-function townKobold(world, name, talk, x, z, yaw, y, o = {}) {
+export function townKobold(world, name, talk, x, z, yaw, y, o = {}) {
   const pieces = KOBOLD.model().filter((pts) => pts.part !== 'spear');
   if (o.stick) pieces.push(boxPoints(0.05, 1.4, 0.05, 0.3, 0.7, 0.3));
   if (o.shawl) pieces.push(at(ellipsoidPoints(0.2, 0.12, 0.17), 0, 1.24, 0.05));

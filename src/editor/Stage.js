@@ -6,7 +6,8 @@
 // like a doll's house. It can also be sliced level at any height, to look down
 // into one storey at a time.
 import * as THREE from 'three';
-import { dig, surfaces, surfaceGeometry, rockEdges, piecesOf, middle, isDug, rockAt, cellAt, MATERIALS, SIZE } from '../level/blocks.js';
+import { dig, surfaces, surfaceGeometry, rockEdges, piecesOf, middle, isDug, solidAt, cellAt, MATERIALS, SIZE } from '../level/blocks.js';
+import { landOf } from '../level/land.js';
 import { buildHull } from '../world/convex.js';
 import { INK, BLUE } from './Sketch.js';
 
@@ -14,7 +15,9 @@ const FAR = 600;
 const FLOORS = { stone: '#efecdf', cave: '#e8dcc0', wood: '#ecd5ad', sky: '#e3ead2' };
 const WALLS = { stone: ['#d3cfc0', '#c5c1b1'], cave: ['#cfc2a4', '#c2b494'], wood: ['#d6bb8c', '#c9ad7d'], sky: ['#c3bfae', '#b5b1a0'] };
 const SOLID = new THREE.Color('#8d887a'), HIGH = new THREE.Color('#8fb4d6'), DEEP = new THREE.Color('#8a8474');
-const THING = { goblin: '#8aa36a', 'giant spider': '#77706a', spiderling: '#77706a', npc: '#c79a6a', 'player start': '#2a6fb0', prize: '#d9a21a', 'weight plate': '#9aa7b3', brazier: '#d9641a', candelabra: '#d9641a', 'oil barrel': '#8a6fb5' };
+const GROUND = { sand: new THREE.Color('#eadfb6'), grass: new THREE.Color('#cfdcae'), high: new THREE.Color('#b9c49a'), bed: new THREE.Color('#9db7c4'), deep: new THREE.Color('#7f9fb3'), steep: new THREE.Color('#b9b3a2') };
+const COVERS = { c: new THREE.Color('#e9a9bf'), p: new THREE.Color('#7fa277'), m: new THREE.Color('#b6cf7c'), '.': new THREE.Color('#c7ad82') };
+const THING = { kobold: '#b9a36a', 'kobold archer': '#b9a36a', 'kobold villager': '#d8c48a', rat: '#8d7f72', 'rat king': '#8d7f72', 'cherry tree': '#e9a9bf', pine: '#7fa277', palm: '#b6cf7c', watchtower: '#d2a670', ship: '#d2a670', goblin: '#8aa36a', 'giant spider': '#77706a', spiderling: '#77706a', npc: '#c79a6a', 'player start': '#2a6fb0', prize: '#d9a21a', 'weight plate': '#9aa7b3', brazier: '#d9641a', candelabra: '#d9641a', 'oil barrel': '#8a6fb5' };
 
 /** The views: where each looks from. `x` and `y` are the world directions that are right and up on the screen. */
 export const VIEWS = {
@@ -76,7 +79,10 @@ export class Stage {
     this.rockGroup = new THREE.Group(); // the rock
     this.stuff = new THREE.Group(); // blocks that aren't rock, and things
     this.marks = new THREE.Group(); // the grid, and where you can walk
-    this.scene.add(this.rockGroup, this.stuff, this.marks);
+    this.landGroup = new THREE.Group(); // an island's drawn ground, and the sea round it
+    this.scene.add(this.rockGroup, this.stuff, this.marks, this.landGroup);
+    this.land = null; // (from landOf(): what the ground is, if the level has any)
+    this.showLand = true;
     this.caster = new THREE.Raycaster();
     this._fills = new Map();
     this.caps = [];
@@ -95,11 +101,12 @@ export class Stage {
 
   /** Rebuild what has changed. */
   show(doc) {
-    const rockKey = JSON.stringify([doc.sea ?? null]) + JSON.stringify(doc.blocks.filter(isDug).map((b) => [b.of, b.look, b.x, b.y, b.z, b.w, b.h, b.d]));
+    const rockKey = JSON.stringify([doc.sea ?? null, !!doc.land]) + JSON.stringify(doc.blocks.filter(isDug).map((b) => [b.of, b.look, b.x, b.y, b.z, b.w, b.h, b.d]));
     if (rockKey !== this._rockKey) {
       this._rockKey = rockKey;
       this._showRock(doc);
     }
+    this._showLand(doc);
     const stuffKey = JSON.stringify([doc.blocks.map((b) => (isDug(b) ? 0 : [b.of, !!b.when, b.shape, b.turn, b.x, b.y, b.z, b.w, b.h, b.d])), doc.things.map((t) => [t.kind, t.x, t.y, t.z, t.yaw])]);
     if (stuffKey !== this._stuffKey) {
       this._stuffKey = stuffKey;
@@ -109,7 +116,8 @@ export class Stage {
 
   _showRock(doc) {
     this._empty(this.rockGroup);
-    const rock = (this.rock = dig(doc.blocks, doc.sea !== undefined));
+    const rock = (this.rock = dig(doc.blocks, doc.sea !== undefined, !!doc.land));
+    this.landStale = true; // (where the ground is open depends on what is dug)
     this.caps = [];
     if (!rock) return;
     const dug = doc.blocks; // (dig numbers blocks by their place in the whole list)
@@ -134,7 +142,7 @@ export class Stage {
     put('n1', (e) => [...e.n1, ...e.n1]);
     put('n2', (e) => [...e.n2, ...e.n2]);
     this.rockGroup.add(mesh, new THREE.LineSegments(g, this.mats.edge));
-    if (doc.sea !== undefined) {
+    if (doc.sea !== undefined && !doc.land) {
       // the sea round an island, as a ring (the shore between is grown when the level is built: level/isle.js)
       const { xs, zs, nx, nz } = rock, m = 26, [x0, x1, z0, z1] = [xs[0], xs[nx], zs[0], zs[nz]];
       const ring = [[x0 - m, z0 - m, x1 + m, z0], [x0 - m, z1, x1 + m, z1 + m], [x0 - m, z0, x0, z1], [x1, z0, x1 + m, z1]].map(([a, b, c, d]) => ({ axis: 1, at: doc.sea, dir: 1, u0: a, u1: c, v0: b, v1: d, by: -1 }));
@@ -142,6 +150,70 @@ export class Stage {
       water.raycast = () => {};
       this.rockGroup.add(water);
     }
+  }
+
+  /**
+   * An island's drawn ground (level/land.js), as a mesh with a point every two metres: sand by the water, grass
+   * above it, banded every two metres up so that slopes can be read, and tinted by what is planted on it.
+   * Rebuilt when the heights are another array (a level was opened, something was undone) or `landStale` says so.
+   */
+  _showLand(doc) {
+    const src = doc.land ?? null;
+    if (src?.h === this._landH && src?.cover === this._landCover && !this.landStale && (doc.sea ?? 0) === this._landSea && this._landOn === this.showLand) return;
+    this._landH = src?.h; this._landCover = src?.cover; this._landSea = doc.sea ?? 0; this._landOn = this.showLand; this.landStale = false;
+    this.land = landOf(src);
+    if (!this.land || !this.showLand) { this._empty(this.landGroup); this.landMesh = null; return; }
+    const { land } = this, sea = doc.sea ?? 0, m = Math.round(land.size / 2) + 1, half = land.size / 2;
+    if (!this.landMesh || this.landMesh.userData.m !== m) {
+      this._empty(this.landGroup);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(m * m * 3), 3));
+      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(m * m * 3), 3));
+      this.landMesh = new THREE.Mesh(g, this._landMat ??= new THREE.MeshLambertMaterial({ vertexColors: true, clippingPlanes: this.clippingPlanes, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 }));
+      this.landMesh.userData = { m, land: true };
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), this._fill(MATERIALS.water.fill, 0.5));
+      water.raycast = () => {};
+      this.seaMesh = water;
+      this.landGroup.add(this.landMesh, water);
+    }
+    this.seaMesh.scale.set(land.size + 120, 1, land.size + 120);
+    this.seaMesh.position.y = sea;
+    const g = this.landMesh.geometry, pos = g.getAttribute('position').array, col = g.getAttribute('color').array, c = new THREE.Color();
+    for (let j = 0, k = 0; j < m; j++) for (let i = 0; i < m; i++, k += 3) {
+      const x = -half + i * 2, z = -half + j * 2, y = land.at(x, z);
+      pos[k] = x; pos[k + 1] = y; pos[k + 2] = z;
+      if (y < sea) c.copy(GROUND.bed).lerp(GROUND.deep, Math.min(1, (sea - y) / 8));
+      else if (y < sea + 1.6) c.copy(GROUND.sand);
+      else {
+        c.copy(GROUND.grass).lerp(GROUND.high, Math.min(1, (y - sea) / 60));
+        const t = COVERS[land.coverAt(x, z)];
+        if (t) c.lerp(t, 0.8);
+        if (Math.floor(y / 2) % 2) c.multiplyScalar(0.94);
+      }
+      col[k] = c.r; col[k + 1] = c.g; col[k + 2] = c.b;
+    }
+    // (left open wherever a space dug out of a lump of rock comes up through it, as it will be in the game)
+    const idx = [], rock = this.rock?.dug?.some((v) => v) ? this.rock : null;
+    const col2 = (cuts, v) => { for (let i = 0; i < cuts.length - 1; i++) if (v >= cuts[i] && v < cuts[i + 1]) return i; return -1; };
+    for (let j = 0; j < m - 1; j++) for (let i = 0; i < m - 1; i++) {
+      const a = j * m + i, b = a + 1, d = a + m, e = d + 1;
+      if (rock) {
+        const ci = col2(rock.xs, -half + i * 2 + 1), ck = col2(rock.zs, -half + j * 2 + 1);
+        if (ci >= 0 && ck >= 0) {
+          const hs = [pos[a * 3 + 1], pos[b * 3 + 1], pos[d * 3 + 1], pos[e * 3 + 1]], lo = Math.min(...hs) - 0.05, hi = Math.max(...hs) + 0.05;
+          let open = false;
+          for (let q = 0; q < rock.ny && !open; q++) open = !!rock.dug[(ck * rock.ny + q) * rock.nx + ci] && rock.ys[q] < hi && rock.ys[q + 1] > lo;
+          if (open) continue;
+        }
+      }
+      idx.push(a, d, b, b, d, e);
+    }
+    g.setIndex(idx);
+    g.getAttribute('position').needsUpdate = true;
+    g.getAttribute('color').needsUpdate = true;
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+    g.computeBoundingBox();
   }
 
   /** Where the rock is sliced through (across axis 0, 1 or 2, at a height or so: null = it isn't), it shows solid. */
@@ -206,6 +278,7 @@ export class Stage {
       add(piecesOf(b), middle(b), this._fill(MATERIALS[b.of]?.fill ?? '#cccccc', see), { list: 'blocks', i }, b.of === 'water' || b.shape === 'bars' ? this.mats.thin : this.mats.line);
     });
     doc.things.forEach((t, i) => {
+      if (t.kind === 'ship') return; // (drawn as her outline on the water, where she will lie: Blockout.js)
       // a stand-in the size of the thing; its letter is written over it (see Blockout.js)
       const [w, h, d] = SIZE[t.kind] ?? [0.6, 0.6, 0.6];
       const hung = t.kind === 'candelabra' || t.kind === 'stalactite';
@@ -316,9 +389,10 @@ export class Stage {
     this.caster.far = Infinity;
     const top = slice ?? Infinity;
     const out = [];
-    for (const hit of this.caster.intersectObjects([...this.stuff.children, ...(this.rockMesh && this.rock ? [this.rockMesh] : [])], false)) {
+    for (const hit of this.caster.intersectObjects([...this.stuff.children, ...(this.rockMesh && this.rock ? [this.rockMesh] : []), ...(this.landMesh ? [this.landMesh] : [])], false)) {
       if (hit.point.y > top) continue;
       const n = hit.face.normal.clone();
+      if (hit.object === this.landMesh) { out.push({ p: hit.point, n, land: true, i: -1 }); continue; }
       if (hit.object !== this.rockMesh) { out.push({ p: hit.point, n, ...hit.object.userData }); continue; }
       // both what dug this space and the rock that was put there might be meant: the last block to have a say wins
       const on = (s) => { const c = cellAt(this.rock, hit.point.x + n.x * s, hit.point.y + n.y * s, hit.point.z + n.z * s); return c < 0 ? -1 : this.rock.by[c]; };
@@ -343,16 +417,26 @@ export class Stage {
   /** Which block has the last word on a point (its place in the list), or -1. */
   spaceAt(p) { const c = this.rock ? cellAt(this.rock, p.x, p.y, p.z) : -1; return c < 0 ? -1 : this.rock.by[c]; }
 
-  inRock(p) { return this.rock ? rockAt(this.rock, p.x, p.y, p.z) : true; }
+  inRock(p) { return this.rock ? solidAt(this.rock, this.land, p.x, p.y, p.z) : true; }
+  /** In the rock itself (not just under an island's ground)? */
+  inLump(p) { return !!this.rock && solidAt(this.rock, null, p.x, p.y, p.z); }
 
   /** The floor under a point: its height, or null. `stuff`: count blocks and things as floor too. */
   floorUnder(p, stuff = true, skip = null) {
     this.caster.set(new THREE.Vector3(p.x, p.y + 0.05, p.z), new THREE.Vector3(0, -1, 0));
     this.caster.far = Infinity;
     const hits = this.caster.intersectObjects([...(stuff ? this.stuff.children.filter((o) => !skip?.(o.userData)) : []), ...(this.rockMesh ? [this.rockMesh] : [])], false);
-    return hits[0]?.point.y ?? null;
+    const top = hits[0]?.point.y ?? null;
+    // (the ground is asked what it is, not the picture of it: that is what things will stand on)
+    if (this.land) {
+      const g = this.land.at(p.x, p.z);
+      if (g <= p.y + 0.06 && !this._dug(p.x, g - 0.02, p.z) && !(top !== null && top > g)) return g;
+    }
+    return top;
   }
 }
+
+Stage.prototype._dug = function dug(x, y, z) { const c = this.rock?.dug ? cellAt(this.rock, x, y, z) : -1; return c >= 0 && !!this.rock.dug[c]; };
 
 function _w(cam, p) {
   const e = cam.matrixWorldInverse.elements;

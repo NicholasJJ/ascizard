@@ -128,7 +128,7 @@ function swarm(ctx, run) {
   return {
     start() {
       game.shake = 0.5;
-      game.say('A horn goes up from the keep, and another answers it from the walls, and another from the camp. The whole island knows.', 8);
+      game.say(ctx.where ? 'A horn goes up, and another answers it, and another, further off. The whole island knows.' : 'A horn goes up from the keep, and another answers it from the walls, and another from the camp. The whole island knows.', 8);
       rouse(game);
     },
     restart() { rerouse = 3; },
@@ -312,7 +312,7 @@ function wyrm(ctx, run) {
         if (mode === 'circling' && (wait -= dt) <= 0) {
           pass = plan(run.away ? { x: ctx.prize.x + (rng() - 0.5) * 50, y: ctx.prize.y, z: ctx.prize.z + (rng() - 0.5) * 40 } : { x: me.x, y: me.y - 0.85, z: me.z });
           mode = 'diving'; k = 0;
-          game.say(run.away ? 'It goes down on the crag, and the crag burns.' : 'It folds its wings, and comes down at you.', 3);
+          game.say(run.away ? `It goes down on ${ctx.where ?? 'the crag'}, and ${ctx.where ?? 'the crag'} burns.` : 'It folds its wings, and comes down at you.', 3);
         }
       } else {
         k += dt / pass.secs;
@@ -328,6 +328,6 @@ function wyrm(ctx, run) {
       ent.body.setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) }, false);
       world._syncOne(ent);
     },
-    away() { game.say('It doesn\'t follow you out to sea. It goes back to the crag, and takes what is left of its temper out on that.', 9); },
+    away() { game.say(`It doesn't follow you out to sea. It goes back to ${ctx.where ?? 'the crag'}, and takes what is left of its temper out on that.`, 9); },
   };
 }

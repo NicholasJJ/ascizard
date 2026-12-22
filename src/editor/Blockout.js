@@ -6,12 +6,15 @@
 // and in section, all at once if you like: every tool works in every view.
 //
 // What is in a level, and what it means, is in level/blocks.js and level.js.
-import { h, dialog, toast } from './ui.js';
+import { h, dialog, toast, choose } from './ui.js';
 import { Desk } from './Desk.js';
 import { Stage, VIEWS } from './Stage.js';
 import { INK, RED, SOFT, BLUE, MONO, wrapText } from './Sketch.js';
 import { THINGS, SIGN, PATHS, PATH_COLOR, blockFields, thingFields } from './level.js';
 import { MATERIALS, SHAPES, LOOKS, SIZE, BODY, isDug, middle, turned, sliceCost, steepness, reach, asBlocks } from '../level/blocks.js';
+import { firstIsland, resized, sculpt, plant, tidyLand, SIZES, COVER } from '../level/land.js';
+import { mooring, DRAUGHT } from '../level/mooring.js';
+import { beam, lanes } from '../level/aboard.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const tidy = (v) => Math.round(v * 1000) / 1000;
@@ -28,7 +31,11 @@ const TOOLS = [
   { id: 'path', key: 'p', label: 'path', help: 'click point after point; Enter or double-click ends it, Escape drops the last' },
   { id: 'note', key: 'n', label: 'note', help: 'click where it goes, then type' },
   { id: 'measure', key: 'm', label: 'measure', help: 'drag from one place to another: how far, how high, and whether it can be jumped' },
+  { id: 'land', key: 'l', label: 'shape the land', help: 'an island\'s ground: hold the button down on it to raise it, lower it, smooth it or level it (Shift: the other way). Below the water line it is sea bed' },
+  { id: 'plant', key: 'g', label: 'plant and pave', help: 'paint what grows on the land: woods of cherry, pine or palm, or bare earth for a path' },
 ];
+const BRUSHES = [['raise', 'raise'], ['lower', 'lower'], ['smooth', 'smooth'], ['level', 'level']];
+const GETAWAYS = [['', 'nothing: the level is done'], ['dragon', 'a dragon comes for it: run for the ship'], ['swarm', 'the alarm goes up: kobolds from everywhere']];
 const LAYOUTS = [['solid', ['solid']], ['plan', ['plan']], ['south', ['south']], ['east', ['east']], ['all', ['solid', 'plan', 'south', 'east']]];
 
 export class Blockout extends Desk {
@@ -51,6 +58,7 @@ export class Blockout extends Desk {
     this.next = { // what the next one will be like
       room: { h: 4, look: 'stone' }, block: { of: 'stone', shape: 'box', h: 1 }, door: { w: 2, h: 2.4, fill: '' },
       thing: 'goblin', path: PATHS[0],
+      land: { mode: 'raise', r: 16, power: 5 }, plant: { what: 'c', r: 12 },
     };
     this.restore();
   }
@@ -144,7 +152,10 @@ export class Blockout extends Desk {
       if (list === 'blocks') { put(it.x, it.y, it.z); put(it.x + it.w, it.y + it.h, it.z + it.d); } else if (list === 'paths') it.points.forEach((p) => put(...p)); else { put(it.x - 2, it.y, it.z - 2); put(it.x + 2, it.y + 2, it.z + 2); }
     };
     if (this.sel.length && !all) for (const { list, it } of this.chosen) add(list, it);
-    else for (const b of this.doc.blocks) if (b.of === 'air' || !isDug(b)) if (!(b.of === 'water' && b.when)) add('blocks', b);
+    else {
+      for (const b of this.doc.blocks) if (b.of === 'air' || !isDug(b)) if (!(b.of === 'water' && b.when)) add('blocks', b);
+      if (this.doc.land) { const r = this.doc.land.size * 0.36; put(-r, 0, -r); put(r, 12, r); } // (most of an island, not all its sea bed)
+    }
     if (!pts.length) return;
     const lo = [0, 1, 2].map((a) => Math.min(...pts.map((p) => p[a]))), hi = [0, 1, 2].map((a) => Math.max(...pts.map((p) => p[a])));
     const size = hi.map((v, a) => v - lo[a]);
@@ -238,6 +249,7 @@ export class Blockout extends Desk {
       for (let k = 1; k < pts.length; k++) if (pts[k].ahead && pts[k - 1].ahead && fromSegment(x, y, pts[k - 1], pts[k]) < 6) { put('paths', i); break; }
     });
     for (const q of this.stage.pick(v, x, y, this.slice, this.doc)) {
+      if (q.land) break; // (what is under the ground is found in a section, or with the land hidden)
       if (q.i >= 0) put(q.list, q.i);
       if (q.rock) { if (q.space >= 0) put('blocks', q.space); break; }
     }
@@ -250,7 +262,15 @@ export class Blockout extends Desk {
     if (v.id === 'plan' && this.slice !== null && p.y < this.slice - 6.5) return false;
     return !(v.id === 'south' && p.z > this.look.target.z + 0.01) && !(v.id === 'east' && p.x > this.look.target.x + 0.01);
   }
-  signAt(t) { const s = SIZE[t.kind] ?? [0, 0.6, 0]; return { x: t.x, y: t.y + (SIGN[t.kind]?.hangs ? -s[1] : s[1]) / 2, z: t.z }; }
+  signAt(t) {
+    if (t.kind === 'ship') return { x: t.x, y: (this.doc.sea ?? 0) + 0.6, z: t.z };
+    const s = SIZE[t.kind] ?? [0, 0.6, 0];
+    return { x: t.x, y: t.y + (SIGN[t.kind]?.hangs ? -s[1] : s[1]) / 2, z: t.z };
+  }
+  /** On drawn land, the height of whatever is under a point that has just been rounded to the grid. */
+  _settle(at) { if (this.doc.land) at.y = tidy(this.stage.floorUnder({ ...at, y: at.y + 1.5 }) ?? at.y); return at; }
+  /** Where on an island's ground (or its sea) the pointer is. */
+  _landPoint(v, x, y) { return this.stage.pick(v, x, y, null, this.doc).find((q) => q.land)?.p ?? null; }
 
   /** The squares and the arrow that resize and lift what is selected. */
   handles(v) {
@@ -328,11 +348,29 @@ export class Blockout extends Desk {
       if (p) this.drag = { do: 'measure', v, a: { ...p }, b: { ...p } };
       return;
     }
+    if (tool === 'land' || tool === 'plant') {
+      if (!this.doc.land) { toast('This level has no land to shape yet: "give it land" is under "this level", on the right.'); return; }
+      if (!this.stage.showLand) { this.stage.showLand = true; this.panels(); }
+      const p = this._landPoint(v, x, y);
+      if (p) this.drag = { do: 'land', v, to: this.next.land.flat ?? Math.round(p.y * 4) / 4, shift: e.shiftKey };
+      return;
+    }
     const p = this.ground(v, x, y);
     if (!p) return;
     const at = { x: this.snap(p.x, e), y: tidy(p.y), z: this.snap(p.z, e) };
     if (v.id === 'south' || v.id === 'east') at.y = this.stage.floorUnder(p) ?? this.snap(p.y, e);
-    if (tool === 'thing') {
+    else this._settle(at);
+    if (tool === 'thing' && this.next.thing === 'ship') {
+      // she floats, and there is only the one of her
+      if (this.doc.sea === undefined) { toast('A ship needs sea: give the level a sea height, under "this level".'); return; }
+      const was = this.doc.things.findIndex((t) => t.kind === 'ship');
+      if (was >= 0) Object.assign(this.doc.things[was], { x: at.x, z: at.z });
+      else this.doc.things.push({ kind: 'ship', x: at.x, y: this.doc.sea, z: at.z, yaw: 90 });
+      this._select('things', was >= 0 ? was : this.doc.things.length - 1);
+      this.commit();
+      this.panels();
+      this.drag = { do: 'place', v };
+    } else if (tool === 'thing') {
       const def = SIGN[this.next.thing];
       if (def.hangs) at.y = tidy(this._roofOver(at) ?? at.y + 3);
       this.doc.things.push({ kind: this.next.thing, ...at, ...(def.turns ? { yaw: 180 } : null), ...(def.named ? { name: this._freshName('plate') } : null) });
@@ -392,10 +430,11 @@ export class Blockout extends Desk {
 
   _startBox(v, x, y, e) {
     const room = this.tool === 'room';
-    const p = this.ground(v, x, y, { surface: !room });
+    const p = this.ground(v, x, y, { surface: !room || !!this.doc.land }); // (on drawn land, a space starts on the ground where the drag does)
     if (!p) return;
     const n = this.next[this.tool];
     const at = { x: this.snap(p.x, e), y: v.id === 'solid' || v.id === 'plan' ? tidy(p.y) : this.snap(p.y, e), z: this.snap(p.z, e) };
+    if (room && this.doc.land) at.y = Math.round(at.y * 4) / 4;
     const b = room ? { of: 'air', look: n.look } : { of: n.of, ...(n.shape !== 'box' && n.of !== 'water' ? { shape: n.shape } : null) };
     this.drag = { do: 'box', v, at, item: b, tall: n.h };
     this._stretch(x, y, e);
@@ -432,6 +471,12 @@ export class Blockout extends Desk {
     if (item.of === 'web') { if (item.w < item.d) { item.x += item.w / 2 - 0.03; item.w = 0.06; } else { item.z += item.d / 2 - 0.03; item.d = 0.06; } }
     if (item.shape === 'bars') { const q = item.w < item.d ? ['x', 'w'] : ['z', 'd']; item[q[0]] += item[q[1]] / 2 - 0.03; item[q[1]] = 0.06; item.held = 'ends'; }
     for (const k of ['x', 'y', 'z', 'w', 'h', 'd']) item[k] = tidy(item[k]);
+    if (this.doc.land && item.of === 'air' && !this.stage.inLump({ x: item.x + item.w / 2, y: item.y + Math.min(1, item.h / 2), z: item.z + item.d / 2 })) {
+      // On drawn land there is no rock to dig in but what is put there: so it gets walls, a floor, and (indoors) a roof
+      const sky = item.look === 'sky';
+      this.doc.blocks.push({ of: 'rock', x: tidy(item.x - 1), y: tidy(item.y - 1), z: tidy(item.z - 1), w: tidy(item.w + 2), h: tidy(item.h + (sky ? 1 : 2)), d: tidy(item.d + 2) });
+      toast('On drawn land a space is dug out of a block of solid rock, so it has been given one: walls, a floor' + (sky ? '' : ' and a roof') + '. Cut a way in with the doorway tool; drag the rock deeper to bury it.');
+    }
     this.doc.blocks.push(item);
     this._select('blocks', this.doc.blocks.length - 1);
     this.commit();
@@ -501,7 +546,8 @@ export class Blockout extends Desk {
   _pathPoint(v, x, y, e) {
     const p = this.ground(v, x, y);
     if (!p) return;
-    this.current.points.push([this.snap(p.x, e), tidy(p.y), this.snap(p.z, e)]);
+    const at = this._settle({ x: this.snap(p.x, e), y: tidy(p.y), z: this.snap(p.z, e) });
+    this.current.points.push([at.x, at.y, at.z]);
     this.stale = true;
   }
 
@@ -519,7 +565,8 @@ export class Blockout extends Desk {
     this.hover = { x, y };
     const d = this.drag;
     this.stale = true;
-    if (d && d.do !== 'path' && d.do !== 'place') this._dragTo(d, x, y, e);
+    if (d?.do === 'land') d.shift = e.shiftKey;
+    else if (d && d.do !== 'path' && d.do !== 'place') this._dragTo(d, x, y, e);
     this.status();
   }
 
@@ -547,7 +594,8 @@ export class Blockout extends Desk {
       // a single thing goes wherever it is put down
       const i = this.sel[0].i;
       const p = this.ground(d.v, x, y, { skip: (q) => q.list === list && q.i === i });
-      if (p) Object.assign(one, { x: this.snap(p.x, e), y: tidy(p.y + (list === 'notes' ? 1 : 0)), z: this.snap(p.z, e) });
+      if (p && one.kind === 'ship') Object.assign(one, { x: this.snap(p.x, e), z: this.snap(p.z, e) });
+      else if (p) { const at = this._settle({ x: this.snap(p.x, e), y: tidy(p.y), z: this.snap(p.z, e) }); Object.assign(one, { ...at, y: tidy(at.y + (list === 'notes' ? 1 : 0)) }); }
       return;
     }
     const p = this.meet(d.v, x, y, ...d.plane);
@@ -591,6 +639,7 @@ export class Blockout extends Desk {
     this.drag = d.was ?? null;
     this.stale = true;
     if (d.do === 'pan' || d.do === 'orbit' || d.do === 'place' || d.do === 'measure') { if (d.do === 'measure') this.measured = d; return; }
+    if (d.do === 'land') { tidyLand(this.doc.land); this.stage.landStale = true; this.commit(); this.panels(); return; }
     if (d.do === 'box') { this.drag = d; this._endBox(); this.drag = null; return; }
     if (d.do === 'sweep') {
       if (Math.hypot(d.x1 - d.x, d.y1 - d.y) < 5) { if (d.pick) this._select(d.pick.list, d.pick.i); else this.sel = []; } else this._sweep(d);
@@ -770,8 +819,10 @@ export class Blockout extends Desk {
     const say = (text, bad, list, i) => out.push({ text, bad, go: list ? { list, i } : null });
     const names = new Set([...doc.things, ...doc.blocks].map((t) => t.name).filter(Boolean));
     if (!doc.things.some((t) => t.kind === 'player start')) say('There is no player start.', true);
+    this._shipChecks(say);
     doc.things.forEach((t, i) => {
-      if (stage.inRock({ x: t.x, y: t.y + (SIGN[t.kind]?.hangs ? -0.2 : 0.2), z: t.z })) return say(`${t.kind} is inside the rock`, true, 'things', i);
+      if (SIGN[t.kind]?.floats) return null;
+      if (stage.inRock({ x: t.x, y: t.y + (SIGN[t.kind]?.hangs ? -0.2 : 0.2), z: t.z })) return say(`${t.kind} is inside the ${stage.inLump({ x: t.x, y: t.y + 0.2, z: t.z }) || !doc.land ? 'rock' : 'ground'}`, true, 'things', i);
       if (SIGN[t.kind]?.hangs || t.kind === 'trigger' || t.kind === 'boat') return null;
       const f = stage.floorUnder(t, true, (u) => u.list === 'things' && u.i === i);
       if (f === null || t.y - f > 0.3) say(`${t.kind} is ${f === null ? 'over nothing' : `${tidy(t.y - f)} m off the floor`}`, true, 'things', i);
@@ -783,8 +834,38 @@ export class Blockout extends Desk {
       const m = middle(b), shut = (y) => stage.inRock({ x: m.x, y, z: m.z });
       if (b.of === 'air' && b.look !== 'sky' && b.h < BODY.height && b.h > 0.9 && shut(b.y - 0.1) && shut(b.y + b.h + 0.1)) say(`${b.name || 'a space'} is too low to walk through (${b.h} m)`, true, 'blocks', i);
     });
-    doc.things.forEach((t, i) => { if (t.kind === 'prize') say(this._reach().at(t.x, t.y, t.z) ? 'the prize can be walked to: no magic needed' : 'the prize can\'t be reached without magic', false, 'things', i); });
+    // (on a whole island, finding everywhere that can be walked to takes a moment: only once it has been asked for)
+    doc.things.forEach((t, i) => { if (t.kind === 'prize' && (!doc.land || this.walking)) say(this._reach().at(t.x, t.y, t.z) ? 'the prize can be walked to: no magic needed' : 'the prize can\'t be reached without magic', false, 'things', i); });
     return out;
+  }
+
+  /** Where the ship will lie (level/mooring.js), or null if the level has none. */
+  _berth() {
+    const ship = this.doc.things.find((t) => t.kind === 'ship');
+    return ship ? mooring(this.doc, ship, this.stage.rock, this.stage.land) : null;
+  }
+
+  _shipChecks(say) {
+    const { doc, stage } = this, sea = doc.sea ?? 0;
+    const ships = doc.things.map((t, i) => [t, i]).filter(([t]) => t.kind === 'ship');
+    if (doc.land && !ships.length) say('There is no ship: put one down (the thing tool) where she is to lie, and the level can be come to by sea.', false);
+    if (ships.length > 1) say('There is more than one ship: only the first is used.', true, 'things', ships[1][1]);
+    if (!ships.length) return;
+    const [, i] = ships[0], m = this._berth();
+    if (doc.sea === undefined) return say('The ship needs sea: give the level a sea height.', true, 'things', i);
+    if (m.dock === null) say('The ship has nothing beside her to put her plank down on: a jetty, a quay or a rock within 14 m of her side, between 0.3 and 3.6 m above the water.', true, 'things', i);
+    const { land } = stage;
+    if (!land) return null;
+    const bow = { x: Math.sin(m.heading), z: -Math.cos(m.heading) }, star = { x: Math.cos(m.heading), z: Math.sin(m.heading) };
+    const shallow = (x, z) => sea - land.at(x, z) < DRAUGHT;
+    let aground = false;
+    for (let z = -20; z <= 13 && !aground; z += 3) for (const k of [-0.8, 0, 0.8]) { const lx = beam(z) * k; if (shallow(m.x + star.x * lx - bow.x * z, m.z + star.z * lx - bow.z * z)) { aground = true; break; } }
+    if (aground) say(`The ship would be aground where she lies: she needs ${DRAUGHT} m of water under her.`, true, 'things', i);
+    const { inward, outward } = lanes(m);
+    const blocked = (line) => line.some((p, n) => n % 3 === 0 && p.s < line[line.length - 1].s - 22 + (line === outward ? 44 : 0) && (line !== outward || p.s > 22) && shallow(p.x, p.z));
+    if (!aground && blocked(inward)) say('The ship\'s way in (the dashed line) crosses land or shallows.', true, 'things', i);
+    if (!aground && blocked(outward)) say('The ship\'s way out (the dotted line) crosses land or shallows.', true, 'things', i);
+    return null;
   }
 
   // ---- the panels either side ---------------------------------------------------------------------------------------
@@ -804,7 +885,7 @@ export class Blockout extends Desk {
       h('div', { class: 'kinds' },
         h('button', { class: `kind${this.slice === null ? ' on' : ''}`, onclick: () => this.setStorey(null) }, 'the whole level'),
         this.storeys().map((y) => h('button', { class: `kind${this.slice !== null && y === this.level ? ' on' : ''}`, onclick: () => this.setStorey(y), title: `the floor at ${y} metres` }, h('span', {}, `${y} m`), h('small', {}, this._roomsAt(y))))),
-      h('label', { class: 'field' }, 'draw spaces at height, metres', h('input', { type: 'number', step: 0.5, value: this.level, onchange: (e) => { this.level = +e.target.value || 0; this.stale = true; } })),
+      !this.doc.land && h('label', { class: 'field' }, 'draw spaces at height, metres', h('input', { type: 'number', step: 0.5, value: this.level, onchange: (e) => { this.level = +e.target.value || 0; this.stale = true; } })),
       this.slice !== null && h('label', { class: 'field' }, `sliced at ${this.slice} m`, h('input', { type: 'range', min: this.level, max: this.level + 12, step: 0.25, value: this.slice, oninput: (e) => { this.slice = +e.target.value + 0.05; e.target.parentNode.firstChild.textContent = `sliced at ${this.slice} m`; this.stale = true; } })),
       h('h3', {}, 'show'),
       h('button', { class: `wide2${this.walking ? ' on' : ''}`, onclick: () => this.toggleWalk(), title: 'Walking, jumping a metre and leaping gaps, but no spells, and no machinery.' }, 'where you can walk', h('kbd', {}, 'X')),
@@ -813,7 +894,7 @@ export class Blockout extends Desk {
     this.shell.views.replaceChildren(...LAYOUTS.map(([id], i) => h('button', { class: id === this.layout && 'on', onclick: () => this.setLayout(id) }, id === 'all' ? 'all four' : VIEWS[id].label, h('kbd', {}, i + 1))));
     help.replaceChildren(
       h('b', {}, `${t.label}: `), t.help,
-      h('span', { class: 'dim' }, '   |   Right-drag: look round (and WASD QE to fly)   Space-drag, middle-drag: move   wheel, pinch: zoom   |   F: frame   0: all   1-5: views   Q E: turn   arrows: nudge, with Shift up and down   Cmd-D copy   Cmd-Z undo   H: hide notes'),
+      h('span', { class: 'dim' }, '   |   Right-drag: look round (and WASD QE to fly)   Space-drag, middle-drag: move   wheel, pinch: zoom   |   F: frame   0: all   1-5: views   Q E: turn   arrows: nudge, with Shift up and down   Cmd-D copy   Cmd-Z undo   H: hide notes   ?: how it all works'),
     );
     this.shell.title(this);
     this.stale = true;
@@ -829,6 +910,27 @@ export class Blockout extends Desk {
     if (this.tool === 'room') return [h('h3', {}, 'the next space'), h('div', { class: 'chips' }, Object.entries(LOOKS).map(([id, name]) => pick(name, n.room.look === id, () => { n.room.look = id; }))), num('how high, metres', n.room, 'h')];
     if (this.tool === 'door') return [h('h3', {}, 'the next doorway'), num('wide', n.door, 'w'), num('high', n.door, 'h'), h('div', { class: 'chips' }, [['', 'open'], ['wood', 'wooden door'], ['iron', 'bars'], ['web', 'web'], ['stone', 'stone slab'], ['dirt', 'dirt']].map(([id, name]) => pick(name, n.door.fill === id, () => { n.door.fill = id; })))];
     if (this.tool === 'thing') return [h('h3', {}, 'which thing'), h('div', { class: 'kinds' }, THINGS.map((k) => h('button', { class: `kind${k.id === n.thing ? ' on' : ''}`, title: k.about, onclick: () => { n.thing = k.id; this.panels(); } }, h('i', {}, k.sign), h('span', {}, k.id))))];
+    if (this.tool === 'land') {
+      const b = n.land;
+      const range = (label, obj, key, min, max, step, unit) => h('label', { class: 'field' }, `${label}: ${obj[key]} ${unit}`, h('input', { type: 'range', min, max, step, value: obj[key], oninput: (e) => { obj[key] = +e.target.value; e.target.parentNode.firstChild.textContent = `${label}: ${obj[key]} ${unit}`; this.stale = true; } }));
+      return [
+        h('h3', {}, 'the brush'),
+        h('div', { class: 'chips' }, BRUSHES.map(([id, name]) => pick(name, b.mode === id, () => { b.mode = id; }))),
+        range('across', b, 'r', 4, 60, 2, 'm (its radius)'),
+        (b.mode === 'raise' || b.mode === 'lower') && range('how fast', b, 'power', 1, 20, 1, 'm a second'),
+        b.mode === 'level' && h('label', { class: 'field' }, 'level it to, metres', h('input', { type: 'number', step: 0.5, value: b.flat ?? '', placeholder: 'the height where the drag starts', onchange: (e) => { b.flat = e.target.value === '' ? undefined : +e.target.value; } })),
+        h('p', { class: 'dim' }, this.doc.land ? `The sea is at ${this.doc.sea ?? 0} m: under about ${(this.doc.sea ?? 0) + 1.6} m the ground is sand. Shift swaps raise and lower.` : 'This level has no land yet: "give it land to shape", under "this level".'),
+      ];
+    }
+    if (this.tool === 'plant') {
+      const b = n.plant;
+      return [
+        h('h3', {}, 'what to paint'),
+        h('div', { class: 'kinds' }, [...Object.entries(COVER), [' ', 'nothing: clear it']].map(([id, name]) => h('button', { class: `kind${id === b.what ? ' on' : ''}`, onclick: () => { b.what = id; this.panels(); } }, h('i', {}, id), h('span', {}, name)))),
+        h('label', { class: 'field' }, `across: ${b.r} m (its radius)`, h('input', { type: 'range', min: 4, max: 60, step: 2, value: b.r, oninput: (e) => { b.r = +e.target.value; e.target.parentNode.firstChild.textContent = `across: ${b.r} m (its radius)`; this.stale = true; } })),
+        h('p', { class: 'dim' }, 'Trees come up where it is painted when the level is walked, clear of whatever is built there. Single trees are things.'),
+      ];
+    }
     if (this.tool === 'path') return [h('h3', {}, 'which path'), h('div', { class: 'kinds' }, PATHS.map((k) => h('button', { class: `kind${k === n.path ? ' on' : ''}`, onclick: () => { n.path = k; this.panels(); } }, k)))];
     if (this.tool === 'block') {
       return [
@@ -890,6 +992,7 @@ export class Blockout extends Desk {
       h('h3', {}, 'try it'),
       h('button', { class: 'wide', onclick: () => this.walkIt() }, 'walk it'),
       h('button', { class: 'plain', onclick: () => this.walkIt(true) }, 'walk it from where I am looking'),
+      this.doc.things.some((t) => t.kind === 'ship') && h('button', { class: 'plain', onclick: () => this.walkIt(false, true) }, 'walk it, coming in by sea aboard the ship'),
       checks.map((c) => h('button', { class: `plain check${c.bad ? ' bad' : ''}`, onclick: () => { if (c.go) { this._select(c.go.list, c.go.i); this.fit(); this.panels(); } } }, `${c.bad ? '!' : '-'} ${c.text}`)));
   }
 
@@ -897,7 +1000,36 @@ export class Blockout extends Desk {
     return h('div', {}, h('h3', {}, 'this level'),
       this._field({ key: 'about', label: 'what it is, in a line or two', type: 'area' }, this.doc),
       this._field({ key: 'knows', label: 'glyphs the wizard starts with', type: 'text', hint: 'none' }, this.doc),
-      this._field({ key: 'sea', label: 'it is an island: height of the sea, metres', type: 'number', step: 0.5, hint: 'no sea' }, this.doc));
+      this._field({ key: 'sea', label: 'it is an island: height of the sea, metres', type: 'number', step: 0.5, hint: 'no sea' }, this.doc, () => this.panels()),
+      this.doc.sea !== undefined && this._field({ key: 'getaway', label: 'when the prize is taken', type: 'select', options: GETAWAYS }, this.doc),
+      this._landPanel());
+  }
+
+  /** An island's drawn ground: giving the level one, how big it is, hiding it to work under it. */
+  _landPanel() {
+    const { doc } = this;
+    if (!doc.land) {
+      return [
+        h('button', { class: 'wide2', style: 'margin-top:8px', onclick: () => this.giveLand() }, 'give it land to shape'),
+        h('p', { class: 'dim' }, 'An island with hills, beaches and woods, drawn with "shape the land". A level with land does not start as solid rock: buildings and cellars are blocks of solid rock put on it or in it, with spaces dug out of those.'),
+      ];
+    }
+    return [
+      h('label', { class: 'field' }, 'the land, metres across', h('select', { onchange: (e) => { doc.land = resized(doc.land, +e.target.value); this.commit(); this.fit(true); this.panels(); } }, SIZES.map((v) => h('option', { value: v, selected: v === doc.land.size }, `${v} m`)))),
+      h('div', { class: 'row' },
+        h('button', { class: !this.stage.showLand && 'on', title: 'To get at what is under it. Sections show it too.', onclick: () => { this.stage.showLand = !this.stage.showLand; this.stale = true; this.panels(); } }, this.stage.showLand ? 'hide the land' : 'the land is hidden'),
+        h('button', { onclick: async () => { if (await choose('Take the drawn land away? The level goes back to being solid rock that spaces are dug out of.', [['take it away', true], ['cancel', null]])) { delete doc.land; this.stage.showLand = true; this.commit(); this.panels(); } } }, 'remove it')),
+    ];
+  }
+
+  giveLand() {
+    const { doc } = this;
+    doc.sea ??= 0;
+    doc.land = firstIsland(240);
+    this.commit();
+    this.setTool('land');
+    this.fit(true);
+    toast('An island to start from. Hold the mouse down on it to raise the ground; the other brushes are on the left.');
   }
 
   /** Everything in the level that has a name or a kind, to find it again. */
@@ -928,16 +1060,16 @@ export class Blockout extends Desk {
       if (d?.do === 'box') text = `${d.item.w} wide x ${d.item.d} deep x ${d.item.h} high`;
       else if (d?.do === 'size') { const b = this.current; text = `${b.w} wide x ${b.d} deep x ${b.h} high`; } else if (v.cam) {
         const hit = this.stage.pick(v, p.x, p.y, this.slice, this.doc)[0];
-        if (hit) { const b = this.doc.blocks[hit.list === 'blocks' ? hit.i : -1], t = hit.list === 'things' ? this.doc.things[hit.i] : null; text = `${t?.kind ?? (b ? b.name || MATERIALS[b.of].name : 'rock')}   x ${hit.p.x.toFixed(1)}  y ${hit.p.y.toFixed(1)}  z ${hit.p.z.toFixed(1)}`; }
+        if (hit) { const b = this.doc.blocks[hit.list === 'blocks' ? hit.i : -1], t = hit.list === 'things' ? this.doc.things[hit.i] : null; text = `${t?.kind ?? (b ? b.name || MATERIALS[b.of].name : hit.land ? (hit.p.y < (this.doc.sea ?? 0) ? 'sea bed' : 'the ground') : 'rock')}   x ${hit.p.x.toFixed(1)}  y ${hit.p.y.toFixed(1)}  z ${hit.p.z.toFixed(1)}`; }
       }
     }
     this.shell.status.textContent = text;
   }
 
-  async walkIt(here = false) {
+  async walkIt(here = false, bySea = false) {
     if ((this.dirty || !this.name) && !(await this.save())) return;
     const t = this.look.target;
-    const url = `/?scene=sketch&name=${encodeURIComponent(this.name)}&home=off${here ? `&from=${[t.x, this.stage.floorUnder({ ...t, y: Math.min(t.y + 1, this.slice ?? 1e9) }) ?? t.y, t.z].map((n) => n.toFixed(1)).join(',')}` : ''}`;
+    const url = `./?scene=sketch&name=${encodeURIComponent(this.name)}&home=off${bySea ? '&via=ship' : ''}${here ? `&from=${[t.x, this.stage.floorUnder({ ...t, y: Math.min(t.y + 1, this.slice ?? 1e9) }) ?? t.y, t.z].map((n) => n.toFixed(1)).join(',')}` : ''}`;
     // (saving takes a moment, and some browsers won't open a page that long after the click)
     if (window.open(url, 'ascizard-walk')) return;
     dialog((close) => [h('p', {}, 'Ready:'), h('a', { href: url, target: 'ascizard-walk', onclick: () => close() }, `walk round "${this.name}"`)]);
@@ -954,6 +1086,7 @@ export class Blockout extends Desk {
     this.width = w; this.height = hh;
     if (!this.fitted) this.fit(true);
     if (this.drag?.do === 'orbit' && this.keysDown.size) this._fly(dt); else if (!this.drag) this.keysDown.clear();
+    if (this.drag?.do === 'land' && this.hover) this._brush(dt);
     if (!this.stale) return;
     this.stale = false;
     const { stage, views } = this;
@@ -961,7 +1094,7 @@ export class Blockout extends Desk {
     const doc = d?.do === 'box' && d.item.w ? { ...this.doc, blocks: [...this.doc.blocks, d.item] } : this.doc; // what is being dragged out shows as if it were there
     stage.show(doc);
     stage.showGrid(this.look.target, this.level, this.step);
-    stage.grid.visible = this.tool === 'room';
+    stage.grid.visible = this.tool === 'room' && !this.doc.land;
     stage.showWalk(this.walking && !d ? this._reach().spots : null);
     for (const v of views) stage.aim(v, this.look);
     stage.draw(views, w, hh, dpr, this.slice);
@@ -979,6 +1112,20 @@ export class Blockout extends Desk {
       if (views.length > 1) this.tag(ctx, VIEWS[v.id].label + (v.id === 'south' ? ', cut at the dashed line' : v.id === 'east' ? ', cut at the dotted line' : ''), v.x + 10, v.y + v.h - 14, { color: SOFT });
     }
     this._drawSweep(ctx);
+  }
+
+  /** The brush is down on the land: work on it for as long as it is held there. */
+  _brush(dt) {
+    const d = this.drag, p = this._landPoint(d.v, this.hover.x, this.hover.y);
+    if (!p) return;
+    const { land } = this.doc, b = this.next.land;
+    let changed;
+    if (this.tool === 'plant') changed = plant(land, this.next.plant.what, p.x, p.z, this.next.plant.r);
+    else {
+      const mode = d.shift && b.mode === 'raise' ? 'lower' : d.shift && b.mode === 'lower' ? 'raise' : b.mode;
+      changed = sculpt(land, mode, p.x, p.z, b.r, mode === 'smooth' ? 8 * dt : mode === 'level' ? 6 * dt : b.power * dt, d.to);
+    }
+    if (changed) { this.stage.landStale = true; this.stale = true; }
   }
 
   _fly(dt) {
@@ -1044,7 +1191,13 @@ export class Blockout extends Desk {
       if (!on && b.of === 'water') continue; // (the sea would be joined to everything)
       this._line(ctx, v, [a, m, { x: m.x + (b.dx ?? 0), y: m.y + (b.dy ?? 0), z: m.z + (b.dz ?? 0) }], { color: on ? RED : '#b0742a', width: on ? 2 : 1.2, dash: [3, 3] });
     }
+    doc.things.forEach((th, i) => { if (th.kind === 'ship') this._drawShip(ctx, v, th, this.isOn('things', i)); });
     doc.things.forEach((th, i) => { if (this.visible(v, th)) this._drawThing(ctx, v, th, this.isOn('things', i)); });
+    if ((this.tool === 'land' || this.tool === 'plant') && doc.land && this.hover && this.viewAt(this.hover.x, this.hover.y) === v) {
+      // the brush: a ring lying on the ground
+      const p = this._landPoint(v, this.hover.x, this.hover.y), r = this.tool === 'plant' ? this.next.plant.r : this.next.land.r;
+      if (p) this._line(ctx, v, Array.from({ length: 48 }, (_, k) => { const a = (k * Math.PI) / 24, x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r; return { x, y: Math.max(this.stage.land.at(x, z), doc.sea ?? 0) + 0.15, z }; }), { color: RED, width: 1.5, shut: true });
+    }
     for (const b of doc.blocks) { // where water will come up to
       if (b.of !== 'water' || !b.when) continue;
       const y = b.y + b.h + (b.dy ?? 0), top = cornersOf(b).slice(0, 4).map((p) => ({ x: p.x + (b.dx ?? 0), y, z: p.z + (b.dz ?? 0) }));
@@ -1116,6 +1269,24 @@ export class Blockout extends Desk {
     }
     if (on) { ctx.fillStyle = RED; for (const p of q) if (p.ahead) ctx.fillRect(p.x - 3.5, p.y - 3.5, 7, 7); }
     if (it.name && this.showNotes && q[0]?.ahead) this.tag(ctx, it.name, q[0].x + 8, q[0].y + 10, { color, size: 10 });
+  }
+
+  /** The ship, where she will lie: her outline on the water, her plank, and the ways she comes in and goes out. */
+  _drawShip(ctx, v, it, on) {
+    const m = mooring(this.doc, it, this.stage.rock, this.stage.land), y = (this.doc.sea ?? 0) + 0.1;
+    const bow = { x: Math.sin(m.heading), z: -Math.cos(m.heading) }, star = { x: Math.cos(m.heading), z: Math.sin(m.heading) };
+    const at = (lx, lz) => ({ x: m.x + star.x * lx - bow.x * lz, y, z: m.z + star.z * lx - bow.z * lz }); // (aboard, forward is -z)
+    const hull = [];
+    for (let z = -21.5; z <= 14.5; z += 1.5) hull.push(at(beam(z), z));
+    for (let z = 14.5; z >= -21.5; z -= 1.5) hull.push(at(-beam(z), z));
+    const color = on ? RED : m.dock === null ? '#b0742a' : INK;
+    this._line(ctx, v, hull, { color, width: on ? 2.5 : 1.6, shut: true });
+    this._line(ctx, v, [at(0, -21.5), at(0, -27)], { color, width: on ? 2.5 : 1.6 }); // her bowsprit: which end is the front
+    if (m.landing) this._line(ctx, v, [at(m.side * 4.3, 0.7), { ...m.landing, y: m.dock }], { color: '#2a8a4a', width: 3 });
+    const { inward, outward } = lanes(m);
+    const line = (pts) => pts.filter((_, n) => n % 4 === 0).map((p) => ({ x: p.x, y, z: p.z }));
+    this._line(ctx, v, line(inward), { color: BLUE, width: 1, dash: [8, 5] });
+    this._line(ctx, v, line(outward), { color: BLUE, width: 1, dash: [2, 4] });
   }
 
   _drawThing(ctx, v, it, on) {
